@@ -1,0 +1,57 @@
+# Smoke test #2: minimal macro-placement task, 3 iters, single benchmark.
+# Goal: validate our subprocess evaluator + EVOLVE-BLOCK seed on real task.
+# NOT a benchmark of search quality. Cascade is OFF for simplicity.
+
+max_iterations: 3
+checkpoint_interval: 3
+
+llm:
+  primary_model: "Qwen/Qwen3.6-27B"
+  primary_model_weight: 1.0
+  api_base: "http://ip-10-3-25-40:8000/v1"
+  api_key: "EMPTY"
+  temperature: 0.7
+  max_tokens: 8000
+  timeout: 240
+
+prompt:
+  system_message: |
+    You are a chip placement expert improving a Python macro placer.
+
+    Problem: place hard macros on a fixed canvas with zero overlaps to minimize
+    proxy_cost = 1.0*wirelength + 0.5*density + 0.5*congestion (TILOS PlacementCost).
+
+    Constraints:
+      - Hard macros [0, num_hard_macros) must NOT overlap.
+      - All macros inside [0, canvas_width] x [0, canvas_height] (positions are centers).
+      - movable[i] == False => that macro must not move.
+      - Soft macros may overlap; leaving them at initial positions is fine.
+
+    Approaches to consider: simulated annealing with SHIFT/SWAP/MOVE moves,
+    force-directed gradient steps minimizing wirelength, rip-up-and-reinsert.
+    Avoid hardcoding benchmark-specific positions.
+
+    What to evolve: only code inside # EVOLVE-BLOCK-START / # EVOLVE-BLOCK-END.
+    The seed program legalizes macros but does NOT optimize further. Add an
+    optimization step that improves combined_score (= -proxy_cost).
+
+    Hard rules:
+      1. Never modify pos[i] when movable[i] is False.
+      2. Keep runtime under 60s on ibm01.
+      3. No network calls, no file writes outside /tmp.
+
+database:
+  population_size: 10
+  archive_size: 5
+  num_islands: 2
+  elite_selection_ratio: 0.2
+  exploitation_ratio: 0.7
+  similarity_threshold: 0.99
+
+evaluator:
+  timeout: 90
+  parallel_evaluations: 1
+  # Cascade disabled for smoke test — single-stage eval on ibm01 only.
+
+diff_based_evolution: true
+max_code_length: 30000

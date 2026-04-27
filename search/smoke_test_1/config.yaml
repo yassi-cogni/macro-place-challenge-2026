@@ -1,0 +1,32 @@
+# Smoke test #1: bundled function_minimization example, Qwen 3.6 only.
+# Goal: validate openevolve plumbing end-to-end. NOT a benchmark of model quality.
+max_iterations: 5
+checkpoint_interval: 5
+
+llm:
+  primary_model: "Qwen/Qwen3.6-27B"
+  primary_model_weight: 1.0
+  api_base: "http://ip-10-3-25-40:8000/v1"
+  api_key: "EMPTY"
+  temperature: 0.7
+  max_tokens: 8000
+  timeout: 180
+
+prompt:
+  system_message: "You are an expert programmer specializing in optimization algorithms. Your task is to improve a function minimization algorithm to find the global minimum of a complex function with many local minima. The function is f(x, y) = sin(x) * cos(y) + sin(x*y) + (x^2 + y^2)/20. Focus on improving the search_algorithm function to reliably find the global minimum, escaping local minima that might trap simple algorithms."
+
+database:
+  population_size: 20
+  archive_size: 10
+  num_islands: 2
+  elite_selection_ratio: 0.2
+  exploitation_ratio: 0.7
+  similarity_threshold: 0.99
+
+evaluator:
+  timeout: 60
+  cascade_thresholds: [1.3]
+  parallel_evaluations: 1
+
+diff_based_evolution: true
+max_code_length: 20000
