@@ -30,6 +30,13 @@ ENV/
 env/
 .venv
 
+# Local secrets — sourced by run.sh; symlinked from sibling repo.
+.env
+
+# Symlink to dashboard living in the sibling OpenEvolve worktree. The
+# canonical copy is committed there; we don't double-track the symlink.
+search/dashboard
+
 # IDE
 .vscode/
 .idea/

@@ -1,0 +1,81 @@
+# Smoke test #3: minimal macro-placement task via Shinka, 3 iters, ibm01.
+# Goal: validate Shinka task-dir contract + our subprocess evaluator + the
+# EVOLVE-BLOCK seed end-to-end. NOT a benchmark of search quality.
+#
+# Loaded by run.sh via `shinka_run --config-fname config.yaml`. Authoritative
+# CLI flags (--results_dir, --num_generations) override anything here.
+#
+# Concurrency note: vLLM Qwen endpoint is shared. Keep 1/1/2 for the smoke run;
+# scale up for real runs.
+
+max_evaluation_jobs: 1
+max_proposal_jobs: 1
+max_db_workers: 2
+
+evo:
+  # Same prompt body as openevolve smoke_test_2/config.yaml — the LLM doesn't
+  # care which framework wraps it, only what the task is.
+  task_sys_msg: |
+    You are a chip placement expert improving a Python macro placer.
+
+    Problem: place hard macros on a fixed canvas with zero overlaps to minimize
+    proxy_cost = 1.0*wirelength + 0.5*density + 0.5*congestion (TILOS PlacementCost).
+
+    Constraints:
+      - Hard macros [0, num_hard_macros) must NOT overlap.
+      - All macros inside [0, canvas_width] x [0, canvas_height] (positions are centers).
+      - movable[i] == False => that macro must not move.
+      - Soft macros may overlap; leaving them at initial positions is fine.
+
+    Approaches to consider: simulated annealing with SHIFT/SWAP/MOVE moves,
+    force-directed gradient steps minimizing wirelength, rip-up-and-reinsert.
+    Avoid hardcoding benchmark-specific positions.
+
+    What to evolve: only code inside # EVOLVE-BLOCK-START / # EVOLVE-BLOCK-END.
+    The seed program legalizes macros but does NOT optimize further. Add an
+    optimization step that improves combined_score (= -proxy_cost).
+
+    Hard rules:
+      1. Never modify pos[i] when movable[i] is False.
+      2. Keep runtime under 60s on ibm01.
+      3. No network calls, no file writes outside /tmp.
+
+  # Mutation models: only the local Qwen vLLM endpoint is reachable from this
+  # cluster. Same model used by openevolve smoke #1 / #2.
+  llm_models:
+    - "local/Qwen/Qwen3.6-27B@http://ip-10-3-25-40:8000/v1"
+  llm_kwargs:
+    temperatures: [0.7]
+    max_tokens: 8000
+  # `ucb` selection over a single model is a no-op but harmless.
+  llm_dynamic_selection: ucb
+
+  # Disable the embedding-based dedupe filter — Qwen exposes no /v1/embeddings
+  # path, and we don't want the framework to silently fall back to the OpenAI
+  # default.
+  embedding_model: null
+
+  # Surface the previous iteration's traceback / error message into the next
+  # prompt. Equivalent to OpenEvolve's `artifacts={'error_traceback': ...}`.
+  use_text_feedback: true
+
+  patch_types: ["diff", "full"]
+  patch_type_probs: [0.7, 0.3]
+
+  # Smoke test only — leave meta and prompt-evolution off.
+  meta_rec_interval: null
+  evolve_prompts: false
+
+db:
+  num_islands: 2
+  archive_size: 5
+  parent_selection_strategy: weighted
+  exploitation_ratio: 0.2
+
+job:
+  # Each evaluation runs in a fresh subprocess; sourcing the worktree venv
+  # ensures `import macro_place` and `import torch` resolve.
+  activate_script: ".venv/bin/activate"
+  # Soft cap on how long a single evaluator subprocess can run. Must exceed
+  # SUBPROCESS_TIMEOUT_S inside evaluate.py (60s).
+  time: "00:02:00"
