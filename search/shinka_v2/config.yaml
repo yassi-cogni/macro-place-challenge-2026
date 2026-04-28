@@ -423,7 +423,13 @@ job:
   # Source the worktree venv per evaluation subprocess so macro_place + torch
   # resolve cleanly.
   activate_script: ".venv/bin/activate"
-  # Per-evaluator subprocess wall (Shinka kills it at this limit). Must be >
-  # SUBPROCESS_TIMEOUT_S inside evaluate.py (600s) so our own timeout fires
-  # first and we get clean metrics.json output.
-  time: "00:12:00"
+  # Per-evaluator subprocess wall (Shinka kills it at this limit). MUST be
+  # comfortably > SUBPROCESS_TIMEOUT_S inside evaluate.py (600s) so our own
+  # timeout fires first, kills the inner runner, drains its pipes, writes
+  # metrics.json with a clean "timeout_600s" payload, and exits.
+  #
+  # The previous setting (12:00) was killing our evaluator at 720s before it
+  # could write metrics — observed when subprocess.run(capture_output=True)
+  # plus a runner stuck in C-extension code couldn't drain pipes promptly.
+  # 20:00 gives us 600s margin.
+  time: "00:20:00"
