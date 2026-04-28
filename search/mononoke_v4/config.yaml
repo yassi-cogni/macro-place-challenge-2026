@@ -2,14 +2,19 @@
 # models, on top of v3's diversity tuning.
 # Seed: same as v2/v3 (v1's iter-98 winner, avg_proxy = 1.5011 on all 17).
 #
-# Difference vs v3: extended thinking is ON for both models in the ensemble.
-#   - Opus 4.6: thinking_budget=8000 via Anthropic extra_body.thinking. The
-#     OpenEvolve OpenAI client forces temperature=1.0 and drops top_p when
-#     thinking_budget is set on a Claude model (Anthropic constraint).
-#   - Qwen 3.6: thinking is on by default in vLLM's chat template; no per-
-#     request flag needed. Qwen returns its trace in `message.reasoning`,
-#     Opus returns its trace in `message.reasoning_content`. The client
-#     captures either and writes it to $OPENEVOLVE_THINKING_DIR.
+# Difference vs v3: extended thinking is ON for both models, and we now
+# call Anthropic's NATIVE Messages API for Claude (the OpenAI-compat layer
+# silently drops thinking content blocks).
+#   - Opus 4.6: thinking_effort: "high" (= budget_tokens 32768). max_tokens
+#     bumped to 128000 (Opus 4.6's true ceiling — verified vs Anthropic
+#     docs). Native /v1/messages endpoint via openevolve/llm/anthropic.py
+#     so the `thinking` content block is captured and persisted.
+#   - Qwen 3.6: thinking on by default in vLLM's chat template; max_tokens
+#     bumped to 81920 (Qwen's "heavy reasoning" recommendation). The trace
+#     appears in `message.reasoning` and is captured by the OpenAI-compat
+#     client.
+# Both models persist traces to $OPENEVOLVE_THINKING_DIR (set by run.sh /
+# run_in_docker.sh).
 # Diversity dials from v3 are kept identical so v4-vs-v3 isolates the
 # effect of thinking.
 
@@ -27,25 +32,31 @@ llm:
       weight: 0.85
       api_base: "https://api.anthropic.com/v1"
       api_key: "${ANTHROPIC_API_KEY}"   # set via repo-root .env (sourced by run.sh)
-      # Anthropic extended thinking. When set, requests are sent with
-      # extra_body={"thinking":{"type":"enabled","budget_tokens":N}}, and
-      # temperature is forced to 1.0 (Anthropic constraint). Must be < max_tokens.
-      # Trace is captured to $OPENEVOLVE_THINKING_DIR per call.
-      thinking_budget: 8000
+      # Routed to AnthropicLLM (native /v1/messages) automatically because
+      # the model name starts with "claude-". Thinking is requested with
+      # effort="high" which the client maps to budget_tokens=32768. The
+      # native API returns a `thinking` content block which is captured and
+      # written to $OPENEVOLVE_THINKING_DIR. Anthropic forces temperature=1.0
+      # and disallows top_p when thinking is on; the client handles that.
+      # Per-model max_tokens=128000 (Opus 4.6 ceiling).
+      thinking_effort: "high"
+      max_tokens: 128000
     - name: "Qwen/Qwen3.6-27B"
       weight: 0.15
       api_base: "http://ip-10-3-25-40:8000/v1"
       api_key: "EMPTY"
       # Qwen 3.6 has thinking on by default at the vLLM chat-template level.
-      # No per-request flag needed; the trace appears in `message.reasoning`
-      # and is captured by the same $OPENEVOLVE_THINKING_DIR logic.
+      # The trace appears in `message.reasoning` and is captured by the
+      # OpenAI-compat client. Per-model max_tokens=81920 (Qwen's heavy-
+      # reasoning recommendation; thinking + visible output share the same
+      # budget).
+      max_tokens: 81920
 
   # Top-level defaults (apply to both models unless overridden per-entry above).
   temperature: 0.9   # (D) bumped from 0.7 — more LLM stochasticity, helps
                      # the search escape local optima v1/v2 settled into.
-  max_tokens: 32000   # generous enough that Opus's extended thinking + diff
-                      # output don't truncate. Under-budget = "LLM returned
-                      # None" warnings we saw in the prior run.
+  max_tokens: 32000   # global fallback; per-model overrides above (Opus
+                      # 128k, Qwen 82k) take precedence.
   timeout: 600        # bumped to 10 min; Opus can take 60-180s per call.
   retries: 3
 
@@ -280,7 +291,9 @@ evaluator:
   parallel_evaluations: 4
 
 diff_based_evolution: true
-max_code_length: 30000
+max_code_length: 60000   # bumped from 30000: with thinking enabled, both
+                          # Opus and Qwen produce longer programs and the
+                          # earlier limit was rejecting ~45% of iters mid-run.
 
 log_level: "INFO"
 log_dir: "search/mononoke_v4/openevolve_output/logs"
