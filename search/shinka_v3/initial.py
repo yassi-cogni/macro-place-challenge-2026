@@ -10,8 +10,8 @@ full 17-benchmark IBM suite.
 Search contract for this run (Shinka):
   * Each candidate is evaluated on ALL 17 IBM benchmarks per call (no
     cascade).
-  * Hard 600s wall-clock cap per evaluator subprocess. Bad candidates eat
-    that time; budget accordingly.
+  * Hard 1200s (20 min) wall-clock cap per evaluator subprocess. Bad
+    candidates eat that time; budget accordingly.
   * combined_score = -mean(proxy_cost across the benchmarks the candidate
     completed validly). Higher is better.
 
@@ -472,18 +472,37 @@ def compute_proxy_estimate(pos: np.ndarray,
 
 
 def _legalize(pos: np.ndarray, sizes: np.ndarray, movable: np.ndarray,
-              cw: float, ch: float) -> np.ndarray:
-    """Greedy spiral legalization. Snap each movable macro to nearest free spot."""
+              cw: float, ch: float,
+              deadline: Optional[float] = None) -> np.ndarray:
+    """
+    Greedy spiral legalization. Snap each movable macro to nearest free spot.
+
+    The spiral search is bounded by `_SPIRAL_MAX` rings AND, optionally, a
+    wall-clock `deadline`. Without these bounds the function is O(N * R^2 * N)
+    per call (R rings, N macros, N-pair overlap check) — pathological on
+    big IBMs (n_hard ~1000) where we'd spend many seconds inside one call.
+    LLM patches that call _legalize multiple times in a warm-start phase
+    can otherwise blow past the runner's per-benchmark budget before the
+    SA inner loop even starts. If we hit the deadline we return what we
+    have so far — the caller then re-checks overlaps via overlaps_vectorized.
+    """
     n = pos.shape[0]
     half_w = sizes[:, 0] / 2.0
     half_h = sizes[:, 1] / 2.0
+    # Keep these as N×N matrices — N=O(1000) max, ~8 MB, allocated once per call.
     sep_x = (sizes[:, 0:1] + sizes[:, 0:1].T) / 2.0
     sep_y = (sizes[:, 1:2] + sizes[:, 1:2].T) / 2.0
     order = sorted(range(n), key=lambda i: -sizes[i, 0] * sizes[i, 1])
     placed = np.zeros(n, dtype=bool)
     legal = pos.copy()
     GAP = 0.05
+    # Spiral max preserved at 100 — the baseline relies on it to find a free
+    # spot on dense IBMs. The deadline arg is the safety net for callers
+    # that don't want to pay the full R=100 cost in a multi-pass warm-start.
+    _SPIRAL_MAX = 100
     for idx in order:
+        if deadline is not None and time.time() > deadline:
+            break
         if not movable[idx]:
             placed[idx] = True
             continue
@@ -498,7 +517,7 @@ def _legalize(pos: np.ndarray, sizes: np.ndarray, movable: np.ndarray,
         step = max(sizes[idx, 0], sizes[idx, 1]) * 0.25
         best_p = legal[idx].copy()
         best_d = float("inf")
-        for r in range(1, 100):
+        for r in range(1, _SPIRAL_MAX + 1):
             found = False
             for dxm in range(-r, r + 1):
                 for dym in range(-r, r + 1):
@@ -531,9 +550,26 @@ def _legalize(pos: np.ndarray, sizes: np.ndarray, movable: np.ndarray,
 
 
 class MyPlacer:
-    """Macro placer. Submission contract: `place(benchmark) -> Tensor[N,2]`."""
+    """Macro placer. Submission contract: `place(benchmark) -> Tensor[N,2]`.
 
-    def place(self, benchmark: Benchmark) -> torch.Tensor:
+    Optional second arg: `place(benchmark, place_budget_s)` — when the runner
+    calls with a budget, code in the EVOLVE-BLOCK MUST honor it via the
+    `t_deadline` variable set up below. When called without a budget (e.g.
+    directly from a notebook), `t_deadline=None` and the EVOLVE-BLOCK can
+    run until completion. The submission contract is unchanged: a Tensor[N,2]
+    placement is returned regardless.
+    """
+
+    def place(self, benchmark: Benchmark,
+              place_budget_s: Optional[float] = None) -> torch.Tensor:
+        # Hard wall set by the runner. EVOLVE-BLOCK code MUST exit before
+        # this deadline or the whole evaluation times out and the candidate
+        # is failed (-1e6). The runner allocates per-benchmark budgets
+        # proportional to num_hard_macros from a 1180s global pool — the
+        # largest IBMs (ibm17/18) get ~150s, smaller ones get 15-30s.
+        t_start = time.time()
+        t_deadline = (t_start + place_budget_s) if place_budget_s else None
+
         n_hard = benchmark.num_hard_macros
         sizes_np = benchmark.macro_sizes[:n_hard].numpy().astype(np.float64)
         cw = float(benchmark.canvas_width)
@@ -548,18 +584,26 @@ class MyPlacer:
         # The LLM may add an optimization step here that improves `pos`.
         #
         # Available inputs:
-        #   pos        : np.ndarray [n_hard, 2], current center positions
-        #   sizes_np   : np.ndarray [n_hard, 2], (width, height) per macro
-        #   movable    : np.ndarray [n_hard] bool, False => macro must NOT move
-        #   cw, ch     : float, canvas width and height
-        #   n_hard     : int, number of hard macros
-        #   benchmark  : full Benchmark — has macro_positions [N,2], net_nodes
-        #                (list of [k] index tensors), num_hard_macros, etc.
+        #   pos          : np.ndarray [n_hard, 2], current center positions
+        #   sizes_np     : np.ndarray [n_hard, 2], (width, height) per macro
+        #   movable      : np.ndarray [n_hard] bool, False => macro must NOT move
+        #   cw, ch       : float, canvas width and height
+        #   n_hard       : int, number of hard macros
+        #   benchmark    : full Benchmark — has macro_positions [N,2], net_nodes
+        #                  (list of [k] index tensors), num_hard_macros, etc.
+        #   t_start      : float, time.time() at the start of place().
+        #   t_deadline   : Optional[float]. If not None, you MUST exit before
+        #                  this wall-clock deadline. Typical values: ~15-30s
+        #                  for small IBMs (01-09), ~60-150s for large ones
+        #                  (15-18). Honor it.
+        #   place_budget_s: Optional[float], the budget the runner gave us.
         #
         # Hard constraints (violations score -1e6):
         #   - Hard macros [0, n_hard) must NOT overlap each other.
         #   - All centers stay inside [half_w, cw-half_w] x [half_h, ch-half_h].
         #   - movable[i] == False  =>  pos[i] unchanged.
+        #   - You MUST return before t_deadline. If you do not, the WHOLE
+        #     17-benchmark evaluation times out and your candidate is failed.
         #
         # Helpers available (defined outside this block — USE THEM, do NOT
         # write your own; rolling your own is how candidates die or time out):
@@ -592,12 +636,19 @@ class MyPlacer:
         # Pre-imported at module scope (use directly, do NOT add `import` lines):
         #   import math, random, time, numpy as np, torch
         #
-        # IMPORTANT inner-loop pattern (USE THIS — it is fast and correct):
+        # *** REQUIRED PATTERN: time-bounded SA inner loop ***
+        # Always check t_deadline. Do NOT use a fixed step count — Opus has
+        # repeatedly chosen step counts (e.g. 80,000) that make sense for one
+        # benchmark but blow the global budget across all 17. Use the
+        # `while time.time() < t_deadline` pattern instead so the algorithm
+        # bows out cleanly when its share of wall-time runs out.
+        #
         #     net_index = build_net_index(benchmark)         # once
         #     hpwl = compute_total_hpwl(pos, benchmark, net_index)
         #     dens = compute_density_proxy(pos, sizes_np, cw, ch)
-        #     est = hpwl + 0.5 * dens
-        #     for step in range(N_STEPS):
+        #     # Cooling schedule referenced to wall-clock, not step count.
+        #     T_init, T_min, T = compute_temperature_init(...), ..., T_init
+        #     while t_deadline is None or time.time() < t_deadline - 0.5:
         #         m, candidate_pos_m = propose_move()
         #         new_pos = pos.copy(); new_pos[m] = candidate_pos_m
         #         if overlaps_vectorized(new_pos, sizes_np, m): continue
@@ -606,7 +657,11 @@ class MyPlacer:
         #         d_dens = compute_density_proxy(new_pos, sizes_np, cw, ch) - dens
         #         d_total = d_hpwl + 0.5 * d_dens
         #         if accept_metropolis(d_total, T):
-        #             pos = new_pos; hpwl += d_hpwl; dens += d_dens; est += d_total
+        #             pos = new_pos; hpwl += d_hpwl; dens += d_dens
+        #         T = max(T_min, T * cool_rate)
+        #
+        # Reserve ~0.5s of headroom (the `- 0.5` above) so the loop's last
+        # iteration completes before the deadline.
         #
         # The helpers handle the macro+port unified index space correctly.
         # If you need to compute HPWL or net centroids, CALL THEM — do not
@@ -628,10 +683,20 @@ class MyPlacer:
         #   * Net-centroid descent: move each macro toward its connected nets'
         #     mean position, with overlap rejection.
         #
-        # Performance budget: 600s TOTAL across all 17 benchmarks (no cascade
-        # in this run). Largest benchmark has ~540 macros. If your refinement
-        # is too slow, the evaluator will time out and your candidate is
-        # treated as a failure (combined_score = -1e6).
+        # Performance budget: total 1200s across ALL 17 benchmarks. The
+        # runner gives each `place()` call its share via `t_deadline`.
+        # Largest IBM has ~540 macros. ALWAYS gate your inner loop on
+        # `time.time()` vs `t_deadline`, never on a hardcoded step count.
+        #
+        # WARM-START COST WARNING:
+        # `_legalize` is O(N * spiral_rings * N) — calling it 5+ times in a
+        # warm-start phase (once per centroid alpha) can eat the entire
+        # per-benchmark budget on ibm17/18 BEFORE the SA loop even starts.
+        # If you re-legalize after every centroid pass, BOUND the number
+        # of passes by `t_deadline` and pass `deadline=t_deadline - 0.5`
+        # to `_legalize` so it bails early. One legalize call at the end
+        # is usually enough; intermediate centroid moves can use overlap-
+        # rejection (overlaps_vectorized) instead.
         pass
         # EVOLVE-BLOCK-END
 

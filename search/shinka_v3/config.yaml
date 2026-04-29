@@ -39,7 +39,7 @@ evo:
     The seed program defines these helpers OUTSIDE the EVOLVE-BLOCK. They
     are FULLY VECTORIZED (numpy reduceat) — call them in your inner loop
     without fear of timing out. Hand-rolled Python loops over nets are
-    50–100× slower and have always timed out at 600s.
+    50–100× slower and have always timed out at the 1200s wall.
 
       overlaps_vectorized(pos, sizes_np, idx)        -> bool   (O(N), C)
       all_overlaps_vectorized(pos, sizes_np)         -> [N, N] (O(N^2), C)
@@ -89,7 +89,7 @@ evo:
 
     NEVER write your own Python `for` loops over (i in range(n_hard) and
     grid cells) for density or (i in range(n_hard) and j in range(n_hard))
-    for overlap. Those have caused EVERY 600s timeout we have seen. Always
+    for overlap. Those have caused EVERY wall-clock timeout we have seen. Always
     delegate to the vectorized helpers. If you need a quantity that isn't
     in the helper list, derive it via numpy broadcasting — never plain
     Python for-loops over O(n_hard) or O(num_nets) work.
@@ -287,7 +287,7 @@ evo:
 
     Other diagnostics (per-candidate): n_valid (how many of 17 benchmarks
     had zero overlaps), n_invalid (overlaps), n_errored (crashes/timeouts),
-    runtime. Hard 600s wall per candidate; over budget => failure (-1e6).
+    runtime. Hard 1200s (20 min) wall per candidate; over budget => failure (-1e6).
     Overlapping placements get a -100 penalty added on top of -avg_proxy.
 
     Feedback channel (use this!):
@@ -308,18 +308,39 @@ evo:
       The seed in this run is the legalize-only baseline (avg ~1.51).
       Beating RePlAce (1.4578) means a meaningful submission.
 
+    *** WALL-CLOCK BUDGET CONTRACT (read this — most failures live here) ***
+
+    Each call to `place(benchmark, place_budget_s)` is given a per-benchmark
+    deadline. The runner sets it proportional to num_hard_macros so the
+    smallest IBMs get ~15s and the largest (ibm17/18 ~540 macros) get
+    ~150s. The variable `t_deadline = time.time() + place_budget_s` is
+    set up at the top of place() BEFORE the EVOLVE-BLOCK; honor it.
+
+    The single most common timeout cause: choosing a fixed step count for
+    SA (e.g. n_sa_steps = 80000) that works for one benchmark but blows up
+    on the largest. ALWAYS use a wall-clock-bounded loop:
+
+       while t_deadline is None or time.time() < t_deadline - 0.5:
+           ... one SA step ...
+
+    Reserve ~0.5s of headroom so the last iteration completes before the
+    deadline. The runner aggregates per-benchmark times into a 1200s global
+    wall — if any benchmark blows past its share, the WHOLE 17-benchmark
+    sweep times out and the candidate is failed (-1e6).
+
     Hard rules:
       1. No benchmark-specific code. No hardcoded coordinates for any ibmNN.
-      2. Keep total runtime well under 600s across all 17 benchmarks. The
-         largest IBM has ~540 macros, so per-iteration work that scales as
-         O(N^2) in pure Python (e.g. nested loops for overlap checks) is
+      2. Honor `t_deadline` in every loop. NEVER use a fixed step count.
+         Use `while time.time() < t_deadline - 0.5` instead.
+      3. The largest IBM has ~540 macros, so per-iteration work that scales
+         as O(N^2) in pure Python (e.g. nested loops for overlap checks) is
          too slow. Use numpy vectorization: pairwise distance matrices via
          broadcasting, or precompute KD-trees / spatial hashes for neighbor
          queries.
-      3. No network calls. No filesystem writes outside /tmp.
-      4. Fixed macros never move; hard macros never overlap.
-      5. Use benchmark.num_hard_macros to slice tensors correctly.
-      6. The seed program defines `overlaps_vectorized` and
+      4. No network calls. No filesystem writes outside /tmp.
+      5. Fixed macros never move; hard macros never overlap.
+      6. Use benchmark.num_hard_macros to slice tensors correctly.
+      7. The seed program defines `overlaps_vectorized` and
          `all_overlaps_vectorized` helpers OUTSIDE the EVOLVE-BLOCK — use
          them. Do NOT write your own Python `for j in range(n_hard)`
          overlap loops; they time out at scale.
@@ -424,12 +445,10 @@ job:
   # resolve cleanly.
   activate_script: ".venv/bin/activate"
   # Per-evaluator subprocess wall (Shinka kills it at this limit). MUST be
-  # comfortably > SUBPROCESS_TIMEOUT_S inside evaluate.py (600s) so our own
+  # comfortably > SUBPROCESS_TIMEOUT_S inside evaluate.py (1200s) so our own
   # timeout fires first, kills the inner runner, drains its pipes, writes
-  # metrics.json with a clean "timeout_600s" payload, and exits.
+  # metrics.json with a clean partial-credit payload, and exits.
   #
-  # The previous setting (12:00) was killing our evaluator at 720s before it
-  # could write metrics — observed when subprocess.run(capture_output=True)
-  # plus a runner stuck in C-extension code couldn't drain pipes promptly.
-  # 20:00 gives us 600s margin.
-  time: "00:20:00"
+  # 25:00 gives 5 min margin over the 1200s evaluator wall — enough for the
+  # streaming Popen + drain to flush partial results before Shinka SIGKILLs.
+  time: "00:25:00"

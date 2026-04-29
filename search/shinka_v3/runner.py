@@ -91,24 +91,102 @@ def main() -> int:
         _emit({"summary": True, "error": "no_MyPlacer_class"})
         return 1
 
-    per_benchmark_results = []
+    # Wall-clock budgeting across the benchmark sweep.
+    # The evaluator gives us 1200s total (20 min). We leave ~20s of headroom
+    # for benchmark loading, proxy cost computation, and process tear-down.
+    # The remaining ~1180s is split across benchmarks proportional to
+    # n_hard_macros, with a per-benchmark floor of MIN_BENCH_BUDGET so tiny
+    # IBMs still get usable time.
+    #
+    # GLOBAL_DEADLINE is the hard wall for the whole sweep — we enforce
+    # it from the runner side so a single runaway benchmark cannot eat
+    # the budget meant for the rest. Each per-benchmark `share` is also
+    # clamped to (remaining_global_budget - tail_reserve) so an over-
+    # running benchmark cannot push the sweep past the wall.
+    GLOBAL_BUDGET_S = 1180.0
+    MIN_BENCH_BUDGET_S = 15.0
+    TAIL_RESERVE_S = 5.0  # Headroom for cost computation + summary emit.
+
+    # Two-pass: first peek at each benchmark's n_hard_macros to compute
+    # the proportional budget. The peek requires loading the benchmark,
+    # which is the same I/O the main loop does — so we cache the loaded
+    # benchmarks here and re-use below.
+    loaded: list = []
+    bench_weights: list = []
     for bench_name in bench_names:
         bench_dir = os.path.join(
             repo_root, "external", "MacroPlacement", "Testcases", "ICCAD04", bench_name
         )
         try:
-            benchmark, plc = load_benchmark_from_dir(bench_dir)
+            b, plc = load_benchmark_from_dir(bench_dir)
+            loaded.append((bench_name, b, plc))
+            bench_weights.append(float(b.num_hard_macros))
         except Exception as exc:
+            loaded.append((bench_name, None, None))
+            bench_weights.append(0.0)
             r = {"benchmark": bench_name, "error": f"load_failure: {exc}",
                  "traceback": traceback.format_exc()[:2000]}
+            # Don't emit here yet — we'll emit in the main loop below for
+            # consistent ordering with per_benchmark_results.
+
+    total_w = sum(bench_weights)
+    if total_w <= 0:
+        bench_budgets = [GLOBAL_BUDGET_S / max(1, len(bench_names))] * len(bench_names)
+    else:
+        bench_budgets = [
+            max(MIN_BENCH_BUDGET_S, GLOBAL_BUDGET_S * (w / total_w))
+            for w in bench_weights
+        ]
+
+    per_benchmark_results = []
+    sweep_start = time.time()
+    sweep_deadline = sweep_start + GLOBAL_BUDGET_S
+    for (bench_name, benchmark, plc), budget_s in zip(loaded, bench_budgets):
+        if benchmark is None:
+            r = {"benchmark": bench_name, "error": "load_failure (see earlier)"}
             per_benchmark_results.append(r)
             _emit(r)
             continue
 
+        # Hard global wall: if we've already exhausted the sweep budget,
+        # stop attempting and emit explicit `sweep_deadline_exceeded`
+        # records for the remaining benchmarks. This converts a runaway
+        # candidate from "0/17 valid" into "k/17 valid" — much richer
+        # feedback for the LLM than `timeout_600s`.
+        now = time.time()
+        if now >= sweep_deadline - TAIL_RESERVE_S:
+            r = {"benchmark": bench_name,
+                 "error": "sweep_deadline_exceeded",
+                 "elapsed_s": float(now - sweep_start)}
+            per_benchmark_results.append(r)
+            _emit(r)
+            continue
+
+        # Adaptive per-benchmark share. Two clamps:
+        #   1. proportional share (`budget_s`) — fair allocation by size
+        #   2. remaining global budget minus tail reserve — so we never
+        #      push past 600s even if an earlier benchmark overshot.
+        # On the last benchmark, give it most of what's left.
+        remaining = sweep_deadline - now
+        is_last = (bench_name == loaded[-1][0])
+        if is_last:
+            share = max(MIN_BENCH_BUDGET_S, remaining - TAIL_RESERVE_S)
+        else:
+            share = min(budget_s, max(MIN_BENCH_BUDGET_S,
+                                      remaining - TAIL_RESERVE_S))
+        # Never offer more time than the global wall actually has left.
+        share = min(share, max(MIN_BENCH_BUDGET_S, remaining - TAIL_RESERVE_S))
+
         try:
             placer = module.MyPlacer()
             t0 = time.time()
-            placement = placer.place(benchmark)
+            try:
+                placement = placer.place(benchmark, place_budget_s=share)
+            except TypeError:
+                # Backwards-compat: legacy candidates may not accept the
+                # second arg. Fall back to the no-budget call so they still
+                # run; they were the slow ones we are trying to retire.
+                placement = placer.place(benchmark)
             runtime_s = time.time() - t0
         except Exception as exc:
             r = {"benchmark": bench_name, "error": f"place_failure: {exc}",
@@ -137,6 +215,8 @@ def main() -> int:
             "overlap_count": overlaps,
             "total_overlap_area": float(costs.get("total_overlap_area", 0.0)),
             "runtime_s": runtime_s,
+            "place_budget_s": float(share),
+            "budget_overshoot_s": float(max(0.0, runtime_s - share)),
             "valid": valid,
         }
         per_benchmark_results.append(r)
