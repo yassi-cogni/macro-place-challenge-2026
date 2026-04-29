@@ -1,0 +1,215 @@
+Let me analyze the current program and the problem:
+
+1. The current program is a legalize-only baseline with an empty EVOLVE-BLOCK (just `pass`)
+2. The average proxy cost is 1.51, which is the seed baseline
+3. I need to implement a placement optimization that reduces avg_proxy below 1.506
+
+Key observations:
+- The proxy_cost = 1.0*wirelength + 0.5*density + 0.5*congestion
+- The helpers are well-documented and vectorized
+- I need to implement SA with proper time budgeting
+- The density component matters - can't just optimize HPWL
+
+My plan:
+1. Implement a simulated annealing loop that:
+   - Precomputes net_index once
+   - Uses incremental HPWL delta for fast acceptance
+   - Includes density penalty in acceptance criterion
+   - Proposes moves toward net centroids
+   - Respects time budget with wall-clock check
+   - Handles movable mask correctly
+
+Let me design the SA approach:
+
+**Temperature schedule**: Start high enough to explore, cool exponentially
+**Move types**: 
+- Move toward net centroid (primary)
+- Small random perturbation
+- Occasionally swap two macros
+
+**Acceptance**: Metropolis with full cost (HPWL + 0.5*density)
+
+**Key considerations**:
+- Must use `overlaps_vectorized` for overlap checking
+- Must use `incremental_hpwl_delta` for HPWL change
+- Must use `compute_density_proxy` for density change
+- Must respect `t_deadline`
+- Must not move fixed macros (movable[i] == False)
+
+Let me write the implementation:
+
+```python
+net_index = build_net_index(benchmark)
+
+# Initial cost evaluation
+hpwl, dens, est = compute_proxy_estimate(pos, sizes_np, benchmark, net_index, cw, ch)
+
+# Temperature initialization - scale with canvas
+T_init = max(cw, ch) * 0.1
+T_min = max(cw, ch) * 0.001
+T = T_init
+
+# Get movable macro indices
+movable_indices = np.where(movable)[0]
+n_movable = len(movable_indices)
+
+if n_movable > 0 and t_deadline is not None:
+    # SA loop
+    cool_rate = 0.9995  # slow cooling
+    
+    while time.time() < t_deadline - 0.5:
+        # Pick a random movable macro
+        m = movable_indices[random.randint(0, n_movable - 1)]
+        
+        # Propose move: toward net centroid with some randomness
+        centroid = net_centroid_for_macro(pos, benchmark, m, net_index)
+        
+        # Blend between current position and centroid
+        alpha = random.uniform(0.1, 0.8)
+        step_size = max(sizes_np[m, 0], sizes_np[m, 1]) * 0.5
+        
+        # Direction toward centroid
+        dx = centroid[0] - pos[m, 0]
+        dy = centroid[1] - pos[m, 1]
+        dist = math.sqrt(dx*dx + dy*dy) + 1e-8
+        
+        # Propose new position
+        candidate_x = pos[m, 0] + alpha * dx + random.uniform(-step_size, step_size)
+        candidate_y = pos[m, 1] + alpha * dy + random.uniform(-step_size, step_size)
+        
+        # Clip to canvas bounds
+        half_w = sizes_np[m, 0] / 2.0
+        half_h = sizes_np[m, 1] / 2.0
+        candidate_x = float(np.clip(candidate_x, half_w, cw - half_w))
+        candidate_y = float(np.clip(candidate_y, half_h, ch - half_h))
+        
+        new_pos = pos.copy()
+        new_pos[m] = [candidate_x, candidate_y]
+        
+        # Check overlap
+        if overlaps_vectorized(new_pos, sizes_np, m):
+            continue
+        
+        # Compute cost delta
+        d_hpwl = incremental_hpwl_delta(pos, new_pos, benchmark, m, net_index)
+        d_dens = compute_density_proxy(new_pos, sizes_np, cw, ch) - dens
+        d_total = d_hpwl + 0.5 * d_dens
+        
+        # Metropolis acceptance
+        if d_total < 0 or random.random() < math.exp(-d_total / T):
+            pos = new_pos
+            hpwl += d_hpwl
+            dens += d_dens
+            est += d_total
+        
+        # Cool down
+        T = max(T_min, T * cool_rate)
+```
+
+Wait, I need to be more careful about the temperature and move proposal. Let me think about this more carefully.
+
+For the temperature, I should scale it based on the initial cost so that early on we accept many moves, and later we only accept improvements.
+
+For moves, I should use a mix of:
+1. Move toward net centroid (helps wirelength)
+2. Random walk (helps escape local optima)
+3. Density-aware moves (spread macros out)
+
+Let me also think about the step size. It should be proportional to macro size and temperature.
+
+Let me refine the implementation:
+
+```python
+net_index = build_net_index(benchmark)
+
+# Initial cost
+hpwl, dens, est = compute_proxy_estimate(pos, sizes_np, benchmark, net_index, cw, ch)
+
+# Temperature - scale with initial cost
+T_init = est * 0.1
+T_min = est * 0.0001
+T = T_init
+
+movable_indices = np.where(movable)[0]
+n_movable = len(movable_indices)
+
+if n_movable > 0:
+    cool_rate = 0.9998
+    
+    # Adaptive step size
+    base_step = max(cw, ch) * 0.05
+    
+    while t_deadline is None or time.time() < t_deadline - 0.5:
+        m = movable_indices[random.randint(0, n_movable - 1)]
+        half_w = sizes_np[m, 0] / 2.0
+        half_h = sizes_np[m, 1] / 2.0
+        
+        # Propose move
+        centroid = net_centroid_for_macro(pos, benchmark, m, net_index)
+        
+        # Blend centroid attraction with random walk
+        r = random.random()
+        if r < 0.7:
+            # Move toward centroid
+            dx = centroid[0] - pos[m, 0]
+            dy = centroid[1] - pos[m, 1]
+            step = base_step * (T / T_init) * random.uniform(0.5, 2.0)
+            candidate_x = pos[m, 0] + dx * min(1.0, step / (math.sqrt(dx*dx + dy*dy) + 1e-8))
+            candidate_y = pos[m, 1] + dy * min(1.0, step / (math.sqrt(dx*dx + dy*dy) + 1e-8))
+        else:
+            # Random walk
+            step = base_step * (T / T_init) * random.uniform(0.1, 2.0)
+            angle = random.uniform(0, 2 * math.pi)
+            candidate_x = pos[m, 0] + step * math.cos(angle)
+            candidate_y = pos[m, 1] + step * math.sin(angle)
+        
+        # Clip
+        candidate_x = float(np.clip(candidate_x, half_w, cw - half_w))
+        candidate_y = float(np.clip(candidate_y, half_h, ch - half_h))
+        
+        new_pos = pos.copy()
+        new_pos[m] = [candidate_x, candidate_y]
+        
+        if overlaps_vectorized(new_pos, sizes_np, m):
+            continue
+        
+        d_hpwl = incremental_hpwl_delta(pos, new_pos, benchmark, m, net_index)
+        d_dens = compute_density_proxy(new_pos, sizes_np, cw, ch) - dens
+        d_total = d_hpwl + 0.5 * d_dens
+        
+        if d_total < 0 or random.random() < math.exp(-abs(d_total) / max(T, 1e-10)):
+            pos = new_pos
+            hpwl += d_hpwl
+            dens += d_dens
+            est += d_total
+        
+        T = max(T_min, T * cool_rate)
+```
+
+Hmm, but this might be slow because `compute_density_proxy` is called every iteration. Let me check the timing - it says ~0.5ms. And `incremental_hpwl_delta` is ~0.1ms. So per iteration we're looking at maybe 1-2ms.
+
+With 30s budget, that's about 15000-30000 iterations. That should be enough.
+
+But wait, I should also consider that `compute_density_proxy` recalculates the full density each time. The delta `d_dens` is the difference between the new density and the old density. But I'm computing `dens` incrementally by adding `d_dens`. This means `dens` should track the current density correctly.
+
+Actually wait, there's a subtle issue. `compute_density_proxy(new_pos, ...)` computes the density of the NEW position, and I subtract the OLD density. So `d_dens = new_dens - old_dens`. Then when I accept, I update `dens += d_dens` which makes `dens = old_dens + (new_dens - old_dens) = new_dens`. That's correct.
+
+Let me also think about the acceptance criterion. The Metropolis criterion should be:
+- Accept if d_total < 0 (improvement)
+- Accept with probability exp(-d_total / T) if d_total > 0
+
+But I need to be careful: if T is very small and d_total is large, exp(-d_total/T) could underflow. Let me add a check.
+
+Also, I should think about the initial temperature more carefully. The initial HPWL could be very large, so the initial cost could be large. I should set T_init proportional to the expected cost change per move.
+
+Let me also think about whether I should use a different approach. The prompt mentions several approaches:
+1. SA with centroid moves
+2. Force-directed
+3. Rip-up and reinsert
+4. Net-centroid descent
+
+Given the time constraints and the helpers available, SA seems like the most straightforward approach.
+
+Let me also think about the move proposal more carefully. The key insight from the prompt is:
+- "Spreading macros out across the canvas (rather than clustering them all in one quadrant) helps BOTH density and congestion at the cost of some wirelength."
+- "The seed's legal

@@ -1,0 +1,42 @@
+Looking at the current program, the EVOLVE-BLOCK is just a `pass` statement - no optimization is being done at all. The legalize-only baseline scores ~1.51 avg_proxy. I need to add a simulated annealing optimization pass that considers both HPWL and density.
+
+Let me design a comprehensive SA approach:
+
+1. **Warm-start**: Move macros toward their net centroids before SA to get a better initial placement
+2. **SA with mixed moves**: shift, swap, and move-toward-centroid
+3. **Acceptance criterion**: Use incremental HPWL + periodic density checks
+
+
+4. **Time-bounded**: Always check t_deadline
+
+I'll need to build the net index once, compute initial HPWL and density, then warm-start by moving each movable macro partially toward its net centroid while checking for overlaps. The SA loop will use random shifts, centroid-directed moves, and macro swaps with a temperature schedule tied to wall clock time, making sure to respect the deadline and use vectorized operations throughout.
+
+For the acceptance criterion, I'll focus on HPWL most of the time but recompute density every ~500 accepted moves as a checkpoint, then accept based on a weighted combination of HPWL and density changes.
+
+Setting up the initial data structures and implementing the optimization loop... Finishing the centroid-based initialization by clamping positions to the canvas bounds, then legalizing the resulting positions and comparing the total cost against the best found so far to decide whether to keep this configuration.
+
+Now moving into simulated annealing, where I'm computing the current HPWL and density metrics for the initial position, then setting up the temperature schedule with initial and minimum values scaled to the canvas dimensions, preparing for adaptive cooling based on how much time remains. Still writing the simulated annealing loop... Continuing with the swap logic, I'm exchanging positions between two macros, clipping them to stay within bounds, checking for overlaps with the vectorized function, and then computing the change in half-perimeter wirelength to evaluate if this move is beneficial.
+
+Now I need to account for both macros' nets when they swap—I'll compute the HPWL delta in two steps by first moving one macro and calculating its contribution, then moving the second and calculating its contribution, summing them for the total cost change. I'm also setting up a periodic density check that triggers at intervals to ensure the placement doesn't become too congested.
+
+Computing the density delta and combining it with the HPWL change to get the total cost, then using simulated annealing to decide whether to accept the move—if it improves the solution or passes the probability threshold, I update the position and track the best solution found so far.
+
+For non-swap moves, I'm clamping coordinates to the canvas bounds, checking for overlaps with other modules, calculating the incremental HPWL change, and periodically recalculating density metrics...
+
+Now I'm computing the total cost delta combining HPWL and density, then accepting the move if it improves the solution or passes a simulated annealing probability check. If accepted, I update the current position and metrics, tracking the best solution found so far.
+
+I need to be careful about a few implementation details: periodically recalibrating the HPWL to prevent drift from incremental updates, handling the density check every 200 accepted moves to keep it accurate, and being aware that swap moves involving macros sharing nets could have some double-counting in the delta calculation, though it works as a heuristic. The temperature scaling should be proportional to typical HPWL deltas rather than canvas size, so I'll calibrate T_init based on the actual cost values from these benchmarks.
+
+The key recommendation is to use HPWL-only acceptance in the fast inner loop with periodic density checks—this maximizes the number of SA iterations. I'm noticing that `net_centroid_for_macro` rebuilds the full coordinate array each time, which could be expensive in a tight loop, but since centroid moves are only about 30% of the moves and the focus is on HPWL-only acceptance, I'll keep them as-is. I should also consider whether a more aggressive centroid-based warm-start could help reach different solution basins.
+
+Now I'm realizing that `incremental_hpwl_delta` calls `build_full_xy` twice per step, which adds up with tens of thousands of iterations, but numpy array creation is fast enough that this shouldn't be a bottleneck. For the density check interval, checking every 200 accepted moves could be problematic if acceptance rates drop late in the annealing—I should instead check every fixed number of total steps to ensure we catch density violations consistently.
+
+Setting up the core algorithm... Continuing with the legalization step, then I'm evaluating the centroid-adjusted positions against the proxy metrics to see if they improve the overall cost. If this configuration is better than what I've found so far, I'll update my best solution and use it as the current state. Now moving into the simulated annealing phase where I'm computing the current HPWL and density metrics to establish a baseline for the optimization.
+
+Setting up the SA parameters with initial and minimum temperatures scaled to the canvas dimensions, then entering the main optimization loop that runs until the deadline approaches. I'm tracking the number of steps and accepted moves, and dynamically adjusting the temperature either based on elapsed wall-clock time or exponential decay depending on whether a deadline exists. Now selecting a random movable cell to perturb...
+
+Implementing three different move strategies with weighted probabilities: a random Gaussian shift, a pull toward the net's centroid with some randomness, or a continuation of that centroid move with additional noise.
+
+Actually, I'm reconsidering the swap operation—it's getting complicated because I need to verify both macros fit in each other's positions and handle shared nets carefully. I think I'll drop swap for now and stick with shift and centroid moves, which should be sufficient. On the density checking front, I should follow the recommendation to recompute density periodically every 500-1000 accepted moves rather than every iteration, but I'm still thinking through exactly when to trigger those checkpoints.
+
+I also need to recalibrate the running HPWL total periodically since incremental updates can accumulate floating-point errors over time. Let me write out the clean implementation now.

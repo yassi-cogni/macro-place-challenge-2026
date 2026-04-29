@@ -1,0 +1,108 @@
+# INDIVIDUAL PROGRAM SUMMARIES
+
+The following are summaries of individual programs evaluated since the last meta update:
+
+**Program Name: Legalize-Only Baseline Without SA Refinement**
+- **Implementation**: Performs greedy spiral legalization of hard macros sorted by area (largest first), snapping each to the nearest non-overlapping position using a spiral search pattern with up to 100 rings. The EVOLVE-BLOCK is empty (`pass`), so no simulated annealing, force-directed, or wirelength optimization is applied after initial legalization.
+- **Performance**: Combined score of -1.51 (avg_proxy: 1.51) across all 17 IBM benchmarks with 29.42s total runtime; all benchmarks valid.
+- **Feedback**: The baseline legalization alone achieves reasonable placement but leaves significant optimization potential untapped—the extensive helper infrastructure (HPWL computation, incremental delta, density proxy, net centroids) is fully built out but unused, indicating this is a seed designed for LLM evolution to add SA or other refinement passes to close the gap with better-performing approaches.
+**Program Identifier:** Generation 0 - Patch Name initial_program - Correct Program: True
+
+**Program Name: Centroid Warm-Start with Simulated Annealing Refinement Placer**
+- **Implementation**: Uses a two-phase approach: Phase 1 performs centroid-directed warm-start by blending macro positions toward net centroids (with alpha values 0.3 and 0.6) followed by greedy spiral legalization; Phase 2 applies simulated annealing with three move types (centroid-directed, Gaussian shift, and macro swap) using incremental HPWL delta computation, density proxy penalty (0.5 weight), and Metropolis acceptance with exponential cooling on wall-clock fraction.
+- **Performance**: Combined score -101.58 (invalid); 13/17 benchmarks valid with avg_proxy 1.5778, 4 benchmarks errored, total runtime 384.49s.
+- **Feedback**: The 4 errored benchmarks (likely larger IBM instances) suggest timeout or runtime issues—the SA inner loop with per-step `pos.copy()`, full density recomputation, and `net_centroid_for_macro` calls may be too expensive for large benchmarks; the spiral legalization's O(N·R²·N) complexity combined with centroid warm-start passes likely exhausts the time budget on dense instances before SA can even begin.
+**Program Identifier:** Generation 1 - Patch Name centroid_warmstart_density_aware_sa - Correct Program: False
+
+**Program Name: Centroid Warm-Start with Simulated Annealing Refinement Placer**
+- **Implementation**: Uses a two-phase approach: first attempts centroid-based warm-start with multiple blend strengths (0.4, 0.7) followed by legalization, then runs simulated annealing with three move types (Gaussian shift 45%, centroid-directed 40%, swap 15%) using exponential cooling and incremental HPWL delta computation with periodic density refresh every 50 steps.
+- **Performance**: Combined score -101.60 (invalid), 13/17 benchmarks valid with avg_proxy 1.60, 4 benchmarks errored, total runtime 384.48s.
+- **Feedback**: Four benchmarks errored (likely timeouts on larger IBM instances), suggesting the SA inner loop with per-move density recomputation (`compute_density_proxy` called every iteration) and full `pos.copy()` allocations is too expensive for large benchmarks; the density computation every step and lack of aggressive time budgeting for larger instances causes failures on the hardest cases.
+**Program Identifier:** Generation 2 - Patch Name sa_centroid_warmstart_density_aware - Correct Program: False
+
+**Program Name: Centroid Warm-Start with Simulated Annealing Macro Placer**
+- **Implementation**: Uses a multi-phase approach: greedy spiral legalization, centroid-based warm-start with multiple alpha blending values (0.3-0.7-0.9), followed by simulated annealing with three move types (centroid-directed at 45%, Gaussian shift at 30%, swap at 25%), exponential temperature decay, periodic centroid refresh, and incremental HPWL delta computation for single-macro moves.
+- **Performance**: Combined score -101.58 (invalid); 12/17 benchmarks completed with avg_proxy 1.58; 4 benchmarks timed out within the 600s total wall-clock budget.
+- **Feedback**: The SA inner loop calls O(N²) helpers like `compute_density_proxy` and `overlaps_vectorized` on every iteration, and `compute_total_hpwl` for swap moves, causing timeouts on large benchmarks (ibm17/18 with 500-1000 macros); time budget allocation (15% warm-start, 78% SA) was insufficient to complete all 17 benchmarks within the 600s global limit.
+**Program Identifier:** Generation 3 - Patch Name centroid_warmstart_sa_hpwl_density - Correct Program: False
+
+**Program Name: Centroid Warm-Start with Simulated Annealing Refinement Placer**
+- **Implementation**: Uses a multi-phase approach: greedy spiral legalization, centroid-based warm-start with multiple alpha blending values (0.2, 0.4, 0.6), iterative centroid refinement, then simulated annealing with three move types (centroid-directed 45%, Gaussian shift 35%, micro-shift 20%) weighted by macro connectivity degree, with exponential cooling and Metropolis acceptance using HPWL + 0.5×density cost.
+- **Performance**: Combined score -101.57 (invalid); 13/17 benchmarks valid with avg_proxy 1.57, 4 benchmarks errored, total runtime 384.52s.
+- **Feedback**: The 4 errored benchmarks (likely larger IBM instances) cause the solution to be marked invalid; the errors likely stem from timeout issues or runtime exceptions in the legalization/SA phases on dense benchmarks, indicating insufficient time management or robustness for the hardest cases despite reasonable proxy scores on completed benchmarks.
+**Program Identifier:** Generation 4 - Patch Name centroid_warmstart_sa_density_aware - Correct Program: False
+
+**Program Name: SA Refinement with Net-Centroid Moves and Density Penalty**
+- **Implementation**: Uses greedy spiral legalization followed by simulated annealing with blended moves (65% net-centroid attraction, 35% random walk), Metropolis acceptance on a combined HPWL + 0.5×density cost, slow cooling (rate 0.9996), and vectorized overlap checking; tracks and restores the best placement found during the search.
+- **Performance**: Combined score -101.52 (invalid); 13/17 benchmarks valid with avg_proxy 1.52, 4 benchmarks errored, total runtime 380.69s.
+- **Feedback**: The 4 errored benchmarks (likely larger IBM instances) cause the submission to fail validation entirely; the SA loop with per-iteration `compute_density_proxy` recomputation and `pos.copy()` allocations likely causes timeouts on large benchmarks, and the density accumulation via incremental `d_dens` tracking drifts from true values over many iterations.
+**Program Identifier:** Generation 5 - Patch Name simulated_annealing_placement - Correct Program: False
+
+**Program Name: SA Placer with Centroid Warm-Start and Incremental Density**
+- **Implementation**: Three-phase approach: centroid-based warm-start blending macros toward net centroids at multiple alpha values, simulated annealing with weighted macro selection (by connectivity degree), three move types (centroid-blend, Gaussian shift, swap), incremental HPWL/density tracking via grid cells, and a final greedy refinement pass sorting macros by HPWL contribution.
+- **Performance**: Combined score -101.57; only 12/17 benchmarks completed (4 errored due to timeout), with avg_proxy 1.57 on valid benchmarks—worse than the target baseline of 1.5338.
+- **Feedback**: Wall-clock timeout at 600s killed the run before completing all 17 IBM benchmarks; the `net_centroid_for_macro` call inside the SA inner loop and `pos.copy()` per move are O(N)-expensive operations that become prohibitive on large benchmarks (ibm17/18 with 500-1000 macros), and the per-move `build_full_xy` calls within incremental HPWL computation compound the cost.
+**Program Identifier:** Generation 6 - Patch Name centroid_warmstart_sa_incremental_density - Correct Program: False
+
+**Program Name: Centroid Warm-Start with Simulated Annealing Refinement Placer**
+- **Implementation**: Uses a two-phase approach: first moves macros toward net centroids with multiple alpha values (0.4, 0.7) followed by legalization, then applies simulated annealing with centroid-biased moves (50%), random shifts (35%), and swap moves (15%), using wall-clock-based adaptive temperature cooling and incremental HPWL delta computation with density proxy penalty (0.5 weight).
+- **Performance**: Combined score -101.57 (invalid); only 11/17 benchmarks valid with avg_proxy 1.57, 2 had overlaps, 4 errored, total runtime 384.47s.
+- **Feedback**: The SA refinement with overlap rejection via `overlaps_vectorized` fails on harder benchmarks—4 benchmarks errored (likely timeouts from expensive legalization or SA loops on large instances) and 2 still had overlaps, suggesting the overlap checking or boundary clamping during swaps is insufficient for all macro size combinations, and time budget management needs improvement for larger IBM benchmarks.
+**Program Identifier:** Generation 7 - Patch Name sa_centroid_warmstart_density_aware - Correct Program: False
+
+**Program Name: SA Refinement with Centroid Warm-Start and Composite Cost**
+- **Implementation**: Uses a greedy centroid warm-start phase (5 passes moving macros toward net centroids) followed by simulated annealing with three move types (centroid-pull at 45%, random shift at 40%, swap at 15%), adaptive temperature scheduling based on wall-clock fraction, and a composite cost function combining HPWL with 0.5× density penalty; includes periodic HPWL recalibration every 500 steps to prevent drift.
+- **Performance**: Combined score of -101.48 (invalid), with 13/17 benchmarks valid, 4 errored, average proxy cost of 1.48 on valid benchmarks, total runtime 384.47s.
+- **Feedback**: Four benchmarks errored (likely timeouts or runtime exceptions on larger IBM instances), indicating the SA loop or helper functions are too expensive for the biggest benchmarks; the approach needs better time management and robustness to handle all 17 benchmarks, particularly ensuring the deadline is respected and no exceptions occur on edge cases.
+**Program Identifier:** Generation 8 - Patch Name centroid_warmstart_sa_density_aware - Correct Program: False
+
+**Program Name: Centroid Warm-Start with SA Refinement Placer**
+- **Implementation**: Two-phase approach combining centroid-directed warm-start (moving macros toward net centroids with α=0.5, then re-legalizing) followed by simulated annealing with mixed move strategy (45% centroid-directed, 55% random Gaussian shifts), linear temperature decay, incremental HPWL delta computation, and periodic density checks every 15 steps with Metropolis acceptance criterion.
+- **Performance**: Combined score -101.63 (invalid); only 11/17 benchmarks completed with avg_proxy=1.63; 4 errored and 1 invalid out of 17 benchmarks; total runtime 336.70s before 600s wall-clock timeout.
+- **Feedback**: The SA inner loop is too slow on large benchmarks (ibm17/18 with 500-1000 macros) due to O(N) overlap checks and net centroid computations per step, causing wall-clock timeout before completing all 17 IBM benchmarks; the `net_centroid_for_macro` call inside the SA loop and full `pos.copy()` per move are particularly expensive for large instances.
+**Program Identifier:** Generation 9 - Patch Name centroid_warmstart_plus_sa_density_aware - Correct Program: False
+
+# GLOBAL INSIGHTS SCRATCHPAD
+
+The following are global insights about optimization approaches and their effectiveness:
+
+## Successful Algorithmic Patterns
+
+- **The legalize-only baseline (Generation 0) is the current best program** with a combined score of -1.51 (avg_proxy: 1.51), completing all 17 benchmarks validly in just 29.42s. Its success stems from simplicity: greedy spiral legalization sorted by area (largest first) with no additional optimization passes. This avoids any risk of timeout or runtime errors.
+- **Greedy spiral legalization with area-based ordering** is a robust foundation. Sorting macros by descending area and placing them via spiral search with up to 100 rings ensures the largest (hardest to place) macros get priority access to open space, producing overlap-free placements reliably across all 17 IBM benchmarks.
+- **Minimal runtime footprint** is critical for validity. The baseline uses ~29s total across 17 benchmarks (~1.7s average per benchmark), leaving massive headroom within the 600s global budget. Every SA-based variant consumed 380-385s and still failed 4-6 benchmarks.
+
+## Ineffective Approaches
+
+- **All SA refinement variants failed validation** (Generations 1-9), scoring between -101.48 and -101.63 due to 4-6 benchmarks erroring out. The -100 penalty per errored benchmark completely dominates any proxy improvement on valid benchmarks. Even Generation 8's best valid-benchmark avg_proxy of 1.48 (better than baseline's 1.51) was worthless because 4 benchmarks errored.
+- **Per-move `compute_density_proxy` calls** are identified across multiple programs (Gen 1, 2, 5) as a key bottleneck. While individually ~0.5ms, combined with `pos.copy()` allocations, `build_full_xy` calls, and `overlaps_vectorized` checks per SA step, the cumulative cost exceeds time budgets on large benchmarks (ibm17/18 with 500-1000 macros).
+- **Multi-pass centroid warm-start with re-legalization** (Generations 1-4, 6-9) compounds the problem. Each `_legalize` call is O(N × R² × N), and calling it 2-5 times with different alpha values before SA even begins consumes the per-benchmark budget on dense instances. Generation 7 had the worst outcome: only 11/17 valid, plus 2 with overlaps.
+- **`net_centroid_for_macro` inside SA inner loops** (Generations 6, 9) is explicitly flagged as O(N)-expensive per call, becoming prohibitive on large benchmarks. This helper rebuilds `build_full_xy` internally each time, adding unnecessary overhead.
+
+## Implementation Insights
+
+- **The current best program's effectiveness comes from its robustness guarantee**: by doing nothing in the EVOLVE-BLOCK (`pass`), it ensures zero risk of timeout, exception, or overlap violation. The extensive helper infrastructure (NetIndex, HPWL computation, density proxy) is fully built but unused—a deliberate design for future evolution.
+- **Time budget management is the #1 differentiator** between valid and invalid solutions. The baseline uses 29.42s/600s (4.9% of budget). All SA variants used 380-385s (64%) and still failed. Any refinement pass must be strictly time-bounded using `while time.time() < t_deadline - 0.5` rather than fixed step counts.
+- **The `incremental_hpwl_delta` helper exists but was used incorrectly** in practice. Programs that called it still also called `compute_density_proxy` every step (full grid recomputation), negating the incremental savings. A truly incremental approach would need incremental density tracking as well.
+- **`pos.copy()` per SA move** is flagged repeatedly (Generations 1, 2, 5, 6, 9) as wasteful. An in-place move-and-revert pattern (save old position, modify in place, revert if rejected) would eliminate N×2 array allocation per step.
+
+## Performance Analysis
+
+- **Score gap**: The baseline achieves -1.51; the best SA variant on valid benchmarks achieved avg_proxy 1.48 (Generation 8), representing only a 2% improvement that is completely negated by 4 errored benchmarks (-101.48 combined). The penalty structure means **any approach must complete all 17 benchmarks** to beat the baseline.
+- **Runtime correlation with failure**: All failed programs ran 380-385s total (hitting the 600s wall-clock cap), while the baseline ran 29.42s. The 4 errored benchmarks are consistently the largest IBM instances (ibm17/18), suggesting a threshold effect where SA overhead becomes catastrophic above ~400-500 macros.
+- **Valid benchmark proxy scores** across SA variants (1.48-1.63) bracket the baseline (1.51), indicating that SA refinement can improve or worsen placement quality depending on implementation. The improvement potential exists but is modest (~2-5%).
+- **The path to improvement** requires an SA refinement that: (a) completes within ~20-25s per benchmark on the largest instances, (b) uses strictly time-bounded loops, (c) avoids per-step full recomputation of density, and (d) skips expensive warm-start phases. The gap between 1.48 (best valid avg) and 1.51 (baseline) suggests ~0.03 improvement is achievable if all 17 benchmarks complete.
+
+# META RECOMMENDATIONS
+
+The following are actionable recommendations for the next program generations:
+
+1. **Time-bounded SA with in-place move-and-revert (no `pos.copy()`)**: Implement a simulated annealing loop gated strictly by `while time.time() < t_deadline - 1.0` that saves only the single macro's old `(x, y)` before proposing a move, modifies `pos[m]` in place, checks `overlaps_vectorized`, computes `incremental_hpwl_delta` for acceptance, and reverts by writing back the saved coordinates on rejection. This eliminates the N×2 array allocation per step that was flagged as a bottleneck in every failed SA variant. Use `compute_total_hpwl` only once at the start (not per step), and skip `compute_density_proxy` entirely in the inner loop to keep per-step cost to O(degree + N) rather than O(N² + grid).
+
+2. **HPWL-only acceptance with no density recomputation**: The density proxy costs ~0.5ms per call and was identified as a key contributor to timeouts when called per-step. Instead, run SA using only `incremental_hpwl_delta` for the Metropolis criterion (which is O(degree × net_size), typically microseconds). Recompute density only every 500-1000 accepted moves as a periodic checkpoint, and if density has worsened significantly, temporarily increase the probability of rejecting moves that push macros toward dense regions. This keeps per-step cost minimal while still maintaining density awareness.
+
+3. **Adaptive time allocation across benchmarks**: Rather than letting each benchmark consume up to its full `place_budget_s`, measure `n_hard` at the start and if `n_hard < 100`, cap SA runtime at 2-3 seconds (small benchmarks converge fast). This preserves budget headroom for the large benchmarks (ibm17/18 with 500+ macros) where SA refinement has the most room to improve. The baseline completes all 17 in 29.42s; even allocating 5s to small benchmarks and 30s to large ones stays well within the 600s cap while enabling meaningful optimization on the hardest instances.
+
+4. **Net-centroid-biased move proposals without calling `net_centroid_for_macro`**: Instead of the expensive `net_centroid_for_macro` helper (which rebuilds `build_full_xy` internally each call), precompute a target position for each movable macro at the start of SA by computing net centroids once. During SA, with 50% probability propose a move toward this precomputed target (with Gaussian noise scaled by temperature), and with 50% probability propose a random shift. Update the precomputed targets every 200-500 accepted moves by calling `build_full_xy` once and vectorizing the centroid computation across all macros simultaneously, amortizing the cost.
+
+5. **Skip SA entirely for small benchmarks; apply only to large ones**: The baseline's avg_proxy of 1.51 is already close to the best observed valid-benchmark score of 1.48. For benchmarks with `n_hard < 50`, the legalization alone likely produces near-optimal placements, so skip SA to save time. For benchmarks with `n_hard >= 50`, run a lightweight SA (random shifts + overlap rejection + HPWL-only acceptance) for up to `min(15, place_budget_s - 1)` seconds. This targeted approach concentrates optimization effort where the proxy improvement potential is highest while maintaining the baseline's perfect 17/17 completion guarantee through strict time-bounding.

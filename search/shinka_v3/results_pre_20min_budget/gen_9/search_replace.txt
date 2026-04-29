@@ -1,0 +1,265 @@
+Looking at the current program, the EVOLVE-BLOCK is just `pass` - no optimization happens after legalization. I'll add a centroid-based warm-start followed by simulated annealing with both HPWL and density awareness.
+
+**Strategy:**
+1. **Centroid warm-start**: Move movable macros toward their net centroids, then re-legalize. This gives a connectivity-aware starting point instead of the geometry-only spiral placement.
+2. **SA refinement**: Mix centroid-directed moves (45%) with random shifts (55%), using incremental HPWL + periodic density checks for acceptance. Adaptive temperature tied to wall-clock fraction.
+3. **Density awareness**: Periodically recompute density proxy to prevent HPWL-only optimization from destroying density/congestion scores.
+
+<NAME>centroid_warmstart_plus_sa_density_aware</NAME>
+
+<DESCRIPTION>
+Replace the pass-through EVOLVE-BLOCK with a two-phase optimization:
+Phase 1: Centroid warm-start - move each movable macro toward its net centroid (alpha=0.5 blend), then re-legalize. Accept only if proxy estimate improves.
+Phase 2: Simulated annealing with wall-clock-bounded loop. Move types: 45% centroid-directed (move toward net centroid with noise), 55% random gaussian shift. Temperature follows a linear decay from canvas_diag*0.15 to near-zero over the time budget. Acceptance uses incremental HPWL delta plus periodic density penalty (every 15 steps). Best solution tracked throughout with periodic density refresh every 50 accepted moves.
+</DESCRIPTION>
+
+<DIFF>
+<<<<<<< SEARCH
+
+        # The LLM may add an optimization step here that improves `pos`.
+        #
+        # Available inputs:
+        #   pos          : np.ndarray [n_hard, 2], current center positions
+        #   sizes_np     : np.ndarray [n_hard, 2], (width, height) per macro
+        #   movable      : np.ndarray [n_hard] bool, False => macro must NOT move
+        #   cw, ch       : float, canvas width and height
+        #   n_hard       : int, number of hard macros
+        #   benchmark    : full Benchmark — has macro_positions [N,2], net_nodes
+        #                  (list of [k] index tensors), num_hard_macros, etc.
+        #   t_start      : float, time.time() at the start of place().
+        #   t_deadline   : Optional[float]. If not None, you MUST exit before
+        #                  this wall-clock deadline. Typical value:
+        #                  t_start + ~30s for normal IBMs. Honor it.
+        #   place_budget_s: Optional[float], the budget the runner gave us.
+        #
+        # Hard constraints (violations score -1e6):
+        #   - Hard macros [0, n_hard) must NOT overlap each other.
+        #   - All centers stay inside [half_w, cw-half_w] x [half_h, ch-half_h].
+        #   - movable[i] == False  =>  pos[i] unchanged.
+        #   - You MUST return before t_deadline. If you do not, the WHOLE
+        #     17-benchmark evaluation times out and your candidate is failed.
+        #
+        # Helpers available (defined outside this block — USE THEM, do NOT
+        # write your own; rolling your own is how candidates die or time out):
+        #   overlaps_vectorized(pos, sizes_np, idx)        -> bool   (O(N), C)
+        #   all_overlaps_vectorized(pos, sizes_np)         -> [N,N]  (O(N^2), C)
+        #
+        #   build_net_index(benchmark)                     -> NetIndex
+        #     -- ONE-TIME precompute. Build at the top of place(), reuse.
+        #   build_full_xy(pos, benchmark)                  -> [num_macros+num_ports, 2]
+        #   compute_total_hpwl(pos, benchmark, net_index)  -> float
+        #     -- Fully vectorized. ~5 ms even on ibm18 (16K nets, 540 macros).
+        #     -- Call freely in inner loops; it is NOT the bottleneck.
+        #   per_net_hpwl(pos, benchmark, net_index)        -> [num_nets]
+        #     -- Per-net HPWL contribution. Useful for prioritizing rip-up.
+        #   incremental_hpwl_delta(old_pos, new_pos, benchmark,
+        #                          macro_idx, net_index)   -> float
+        #     -- Cost change for a single-macro move. O(degree) of the macro.
+        #     -- Best for SA accept/reject — much cheaper than recomputing total.
+        #   net_centroid_for_macro(pos, benchmark, idx, net_index) -> [2]
+        #     -- Vectorized centroid of connected pins, excluding the macro.
+        #   compute_density_proxy(pos, sizes_np, cw, ch)   -> float
+        #     -- Coarse-grid macro-occupancy density proxy. ~0.5 ms.
+        #     -- Use as a density penalty in your acceptance test.
+        #   compute_proxy_estimate(pos, sizes_np, benchmark, net_index, cw, ch)
+        #     -> (hpwl, density, total)
+        #     -- Returns hpwl + 0.5*density. The "total" tracks proxy_cost
+        #        directionally — use it for SA accept/reject so HPWL gains
+        #        do not destroy density.
+        #
+        # Pre-imported at module scope (use directly, do NOT add `import` lines):
+        #   import math, random, time, numpy as np, torch
+        #
+        # *** REQUIRED PATTERN: time-bounded SA inner loop ***
+        # Always check t_deadline. Do NOT use a fixed step count — Opus has
+        # repeatedly chosen step counts (e.g. 80,000) that make sense for one
+        # benchmark but blow the global budget across all 17. Use the
+        # `while time.time() < t_deadline` pattern instead so the algorithm
+        # bows out cleanly when its share of wall-time runs out.
+        #
+        #     net_index = build_net_index(benchmark)         # once
+        #     hpwl = compute_total_hpwl(pos, benchmark, net_index)
+        #     dens = compute_density_proxy(pos, sizes_np, cw, ch)
+        #     # Cooling schedule referenced to wall-clock, not step count.
+        #     T_init, T_min, T = compute_temperature_init(...), ..., T_init
+        #     while t_deadline is None or time.time() < t_deadline - 0.5:
+        #         m, candidate_pos_m = propose_move()
+        #         new_pos = pos.copy(); new_pos[m] = candidate_pos_m
+        #         if overlaps_vectorized(new_pos, sizes_np, m): continue
+        #         d_hpwl = incremental_hpwl_delta(pos, new_pos, benchmark,
+        #                                        m, net_index)
+        #         d_dens = compute_density_proxy(new_pos, sizes_np, cw, ch) - dens
+        #         d_total = d_hpwl + 0.5 * d_dens
+        #         if accept_metropolis(d_total, T):
+        #             pos = new_pos; hpwl += d_hpwl; dens += d_dens
+        #         T = max(T_min, T * cool_rate)
+        #
+        # Reserve ~0.5s of headroom (the `- 0.5` above) so the loop's last
+        # iteration completes before the deadline.
+        #
+        # The helpers handle the macro+port unified index space correctly.
+        # If you need to compute HPWL or net centroids, CALL THEM — do not
+        # index `pos[net_node]` directly. `pos` has only n_hard rows but
+        # net_nodes indices reach into [num_macros + num_ports). That
+        # mismatch is the #1 candidate-death cause in this run.
+        #
+        # Avoid Python `for j in range(n_hard)` overlap loops and Python net
+        # iteration — the helpers above are 50–100× faster than naive loops.
+        #
+        # Approaches that work well (pick one or combine):
+        #   * Simulated annealing over (SHIFT, SWAP, MOVE-toward-net-centroid)
+        #     with overlap rejection (overlaps_vectorized) and Metropolis
+        #     acceptance.
+        #   * Force-directed: gradient steps minimizing Σ HPWL with quadratic
+        #     overlap penalty, project to feasibility each step.
+        #   * Rip-up & reinsert: pick worst-k macros by wirelength contribution,
+        #     remove, re-place analytically, relegalize.
+        #   * Net-centroid descent: move each macro toward its connected nets'
+        #     mean position, with overlap rejection.
+        #
+        # Performance budget: total 600s across ALL 17 benchmarks. The runner
+        # gives each `place()` call its share via `t_deadline`. Largest IBM
+        # has ~540 macros. ALWAYS gate your inner loop on `time.time()` vs
+        # `t_deadline`, never on a hardcoded step count.
+        #
+        # WARM-START COST WARNING:
+        # `_legalize` is O(N * spiral_rings * N) — calling it 5+ times in a
+        # warm-start phase (once per centroid alpha) can eat the entire
+        # per-benchmark budget on ibm17/18 BEFORE the SA loop even starts.
+        # If you re-legalize after every centroid pass, BOUND the number
+        # of passes by `t_deadline` and pass `deadline=t_deadline - 0.5`
+        # to `_legalize` so it bails early. One legalize call at the end
+        # is usually enough; intermediate centroid moves can use overlap-
+        # rejection (overlaps_vectorized) instead.
+        pass
+=======
+
+        # Two-phase optimization: centroid warm-start + SA refinement
+
+        movable_idx = np.where(movable)[0]
+        n_movable = len(movable_idx)
+
+        if n_hard > 0 and n_movable > 0:
+            net_index = build_net_index(benchmark)
+            half_w = sizes_np[:, 0] / 2.0
+            half_h = sizes_np[:, 1] / 2.0
+
+            # ── Phase 1: Centroid warm-start ──
+            # Move movable macros toward their net centroids, then re-legalize.
+            time_now = time.time()
+            time_remaining = (t_deadline - time_now) if t_deadline else 60.0
+
+            centroid_pos = pos.copy()
+            for mi in movable_idx:
+                c = net_centroid_for_macro(pos, benchmark, int(mi), net_index)
+                alpha = 0.5
+                centroid_pos[mi, 0] = pos[mi, 0] + alpha * (c[0] - pos[mi, 0])
+                centroid_pos[mi, 1] = pos[mi, 1] + alpha * (c[1] - pos[mi, 1])
+                centroid_pos[mi, 0] = float(np.clip(centroid_pos[mi, 0], half_w[mi], cw - half_w[mi]))
+                centroid_pos[mi, 1] = float(np.clip(centroid_pos[mi, 1], half_h[mi], ch - half_h[mi]))
+
+            leg_deadline = time.time() + time_remaining * 0.15 if t_deadline else None
+            centroid_pos = _legalize(centroid_pos, sizes_np, movable, cw, ch,
+                                     deadline=leg_deadline)
+
+            # Accept warm-start only if it improves combined proxy estimate
+            _, _, cost0 = compute_proxy_estimate(pos, sizes_np, benchmark,
+                                                  net_index, cw, ch)
+            _, _, cost1 = compute_proxy_estimate(centroid_pos, sizes_np, benchmark,
+                                                  net_index, cw, ch)
+            if cost1 < cost0:
+                pos = centroid_pos
+
+            # ── Phase 2: Simulated Annealing ──
+            hpwl, dens, est = compute_proxy_estimate(pos, sizes_np, benchmark,
+                                                      net_index, cw, ch)
+            best_pos = pos.copy()
+            best_cost = est
+
+            canvas_diag = math.sqrt(cw * cw + ch * ch)
+            T_max = canvas_diag * 0.15
+            T_min_val = canvas_diag * 0.0005
+
+            sa_start = time.time()
+            sa_end = (t_deadline - 0.5) if t_deadline else (sa_start + 55.0)
+            sa_budget = max(sa_end - sa_start, 0.1)
+
+            step = 0
+            accepted_since_dens_refresh = 0
+            dens_check_interval = 15
+
+            while time.time() < sa_end:
+                step += 1
+
+                # Adaptive temperature: linear decay based on elapsed fraction
+                elapsed_frac = min((time.time() - sa_start) / sa_budget, 1.0)
+                T = T_max * (1.0 - elapsed_frac) + T_min_val
+
+                # Pick a random movable macro
+                mi = int(movable_idx[random.randint(0, n_movable - 1)])
+
+                r = random.random()
+                if r < 0.45:
+                    # Centroid-directed move
+                    centroid = net_centroid_for_macro(pos, benchmark, mi, net_index)
+                    alpha = random.uniform(0.1, 0.8)
+                    noise = T * 0.05
+                    new_x = pos[mi, 0] + alpha * (centroid[0] - pos[mi, 0]) + random.gauss(0, noise)
+                    new_y = pos[mi, 1] + alpha * (centroid[1] - pos[mi, 1]) + random.gauss(0, noise)
+                else:
+                    # Random gaussian shift
+                    scale = T * 0.3
+                    new_x = pos[mi, 0] + random.gauss(0, scale)
+                    new_y = pos[mi, 1] + random.gauss(0, scale)
+
+                # Clamp to canvas
+                new_x = float(np.clip(new_x, half_w[mi], cw - half_w[mi]))
+                new_y = float(np.clip(new_y, half_h[mi], ch - half_h[mi]))
+
+                new_pos = pos.copy()
+                new_pos[mi] = [new_x, new_y]
+
+                # Reject if overlap
+                if overlaps_vectorized(new_pos, sizes_np, mi):
+                    continue
+
+                # Incremental HPWL delta (fast, ~0.1ms)
+                d_hpwl = incremental_hpwl_delta(pos, new_pos, benchmark, mi, net_index)
+
+                # Density check periodically to avoid density blowup
+                if step % dens_check_interval == 0:
+                    new_dens = compute_density_proxy(new_pos, sizes_np, cw, ch)
+                    d_dens = new_dens - dens
+                    d_total = d_hpwl + 0.5 * d_dens
+                else:
+                    d_total = d_hpwl
+                    new_dens = None
+
+                # Metropolis acceptance
+                if d_total <= 0:
+                    accept = True
+                elif T > 1e-12:
+                    accept = random.random() < math.exp(-d_total / T)
+                else:
+                    accept = False
+
+                if accept:
+                    pos = new_pos
+                    hpwl += d_hpwl
+                    if new_dens is not None:
+                        dens = new_dens
+
+                    accepted_since_dens_refresh += 1
+                    # Periodically refresh density to avoid drift
+                    if accepted_since_dens_refresh >= 50:
+                        dens = compute_density_proxy(pos, sizes_np, cw, ch)
+                        accepted_since_dens_refresh = 0
+
+                    current_cost = hpwl + 0.5 * dens
+                    if current_cost < best_cost:
+                        best_pos = pos.copy()
+                        best_cost = current_cost
+
+            pos = best_pos
+>>>>>>> REPLACE
+</DIFF>

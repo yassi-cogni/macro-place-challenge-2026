@@ -1,0 +1,365 @@
+
+░██████╗██╗░░██╗██╗███╗░░██╗██╗░░██╗░█████╗░   ░█████╗░██╗░░░░░██╗
+██╔════╝██║░░██║██║████╗░██║██║░██╔╝██╔══██╗   ██╔══██╗██║░░░░░██║
+╚█████╗░███████║██║██╔██╗██║█████═╝░███████║   ██║░░╚═╝██║░░░░░██║
+░╚═══██╗██╔══██║██║██║╚████║██╔═██╗░██╔══██║   ██║░░██╗██║░░░░░██║
+██████╔╝██║░░██║██║██║░╚███║██║░╚██╗██║░░██║   ╚█████╔╝███████╗██║
+╚═════╝░╚═╝░░╚═╝╚═╝╚═╝░░╚══╝╚═╝░░╚═╝╚═╝░░╚═╝   ░╚════╝░╚══════╝╚═╝
+
+2026-04-28 22:07:24 - shinka.core.async_runner - INFO - Saved init_program_str  
+to                                                                              
+/fsx/yassi/macro-place-challenge-2026.shinka/search/shinka_v3/results/init_progr
+am.py                                                                           
+2026-04-28 22:07:24 - shinka.core.async_runner - INFO - Saved evaluate_str to   
+/fsx/yassi/macro-place-challenge-2026.shinka/search/shinka_v3/results/evaluate.p
+y                                                                               
+2026-04-28 22:07:24 - shinka.core.async_runner - INFO - 🖥️  System resources    
+detected:                                                                       
+2026-04-28 22:07:24 - shinka.core.async_runner - INFO -    • CPU cores: 192     
+2026-04-28 22:07:24 - shinka.core.async_runner - INFO -    • Memory: 743.9 GB   
+2026-04-28 22:07:24 - shinka.core.async_runner - INFO - 🔧 Concurrency settings:
+2026-04-28 22:07:24 - shinka.core.async_runner - INFO -    • Evaluation jobs: 1 
+2026-04-28 22:07:24 - shinka.core.async_runner - INFO -    • Proposal jobs: 1   
+2026-04-28 22:07:24 - shinka.core.async_runner - INFO -    • DB workers: 2      
+2026-04-28 22:07:24 - shinka.core.async_runner - INFO -    • Total threads: 4   
+2026-04-28 22:07:24 - shinka.core.async_runner - INFO - Configured local numeric
+thread cap per eval process: 192                                                
+2026-04-28 22:07:24 - shinka.core.async_runner - INFO -                         
+================================================================================
+2026-04-28 22:07:24 - shinka.core.async_runner - INFO - ASYNC EVOLUTION RUN     
+STARTED                                                                         
+2026-04-28 22:07:24 - shinka.core.async_runner - INFO -                         
+================================================================================
+2026-04-28 22:07:24 - shinka.core.async_runner - INFO - Max evaluation jobs: 1  
+2026-04-28 22:07:24 - shinka.core.async_runner - INFO - Max proposal jobs: 1    
+2026-04-28 22:07:24 - shinka.core.async_runner - INFO - Target generations: 50  
+2026-04-28 22:07:24 - shinka.core.async_runner - INFO - Language: python        
+2026-04-28 22:07:24 - shinka.core.async_runner - INFO - Results directory:      
+/fsx/yassi/macro-place-challenge-2026.shinka/search/shinka_v3/results           
+2026-04-28 22:07:24 - shinka.core.async_runner - INFO - Log file:               
+/fsx/yassi/macro-place-challenge-2026.shinka/search/shinka_v3/results/evolution_
+run.log                                                                         
+2026-04-28 22:07:24 - shinka.core.async_runner - INFO -                         
+================================================================================
+2026-04-28 22:07:24 - shinka.core.async_runner - INFO - Prompt evolution enabled
+with models: ['claude-opus-4-6']                                                
+2026-04-28 22:07:24 - shinka.database.async_dbase - INFO - 🔧 AsyncDB           
+initialized with 2 workers, 2 concurrent DB ops (WAL mode)                      
+2026-04-28 22:07:24 - shinka.database.prompt_dbase - INFO - SystemPrompt        
+3d1ec417-29c4-4c5c-8983-ab5c35c18e9f added to DB - generation: 0, patch_type:   
+init                                                                            
+2026-04-28 22:07:24 - shinka.database.prompt_dbase - INFO - New best prompt:    
+3d1ec417... (fitness: 0.0000)                                                   
+2026-04-28 22:07:24 - shinka.database.prompt_dbase - INFO - Added prompt        
+3d1ec417... (gen=0, patch=init, fitness=0.0000)                                 
+2026-04-28 22:07:24 - shinka.core.async_runner - INFO - Added initial prompt    
+3d1ec417... to database                                                         
+2026-04-28 22:07:24 - shinka.core.async_runner - INFO - Prompt evolution        
+initialized with archive size 5                                                 
+2026-04-28 22:07:24 - shinka.core.async_runner - INFO - Copying initial program 
+from                                                                            
+/fsx/yassi/macro-place-challenge-2026.shinka/search/shinka_v3/results/init_progr
+am.py                                                                           
+2026-04-28 22:07:24 - shinka.core.async_runner - INFO - Starting initial program
+evaluation:                                                                     
+/fsx/yassi/macro-place-challenge-2026.shinka/search/shinka_v3/results/gen_0/main
+.py                                                                             
+2026-04-28 22:07:24 - shinka.launch.local - INFO - Submitted local process with 
+PID: 2176851                                                                    
+2026-04-28 22:07:24 - shinka.launch.local - INFO - Launched local command: bash 
+-lc set -e; source ".venv/bin/activate"; exec python                            
+/fsx/yassi/macro-place-challenge-2026.shinka/search/shinka_v3/results/evaluate.p
+y --program_path                                                                
+/fsx/yassi/macro-place-challenge-2026.shinka/search/shinka_v3/results/gen_0/main
+.py --results_dir                                                               
+/fsx/yassi/macro-place-challenge-2026.shinka/search/shinka_v3/results/gen_0/resu
+lts                                                                             
+2026-04-28 22:15:33 - shinka.core.async_runner - INFO - Initial program         
+evaluation completed in 489.10s                                                 
+2026-04-28 22:15:33 - shinka.core.async_runner - INFO - Initial program         
+evaluated - correct: True, combined_score: -1.5061606519362505                  
+2026-04-28 22:15:34 - shinka.database.dbase - WARNING - Program                 
+75344608-15e0-49d6-a4b3-59240640422f embedding is not a list, defaulting to     
+empty list.                                                                     
+2026-04-28 22:15:34 - shinka.database.dbase - INFO - Program                    
+75344608-15e0-49d6-a4b3-59240640422f added to DB - score: -1.5061606519362505.  
+2026-04-28 22:15:34 - shinka.database.dbase - INFO - New best program:          
+75344608-15e0-49d6-a4b3-59240640422f (gen: 0, score: -1.5062, initialized       
+island: 0).                                                                     
+                                 Program Evaluation Summary - Gen 0 | Total Cost
+╭─────────────┬─────────┬───────────────┬─────────┬─────────────────────────────
+│  GenID: 0   │ Island  │    Status     │   Score │ Patch Name                  
+├─────────────┼─────────┼───────────────┼─────────┼─────────────────────────────
+│    Best:    │   I-0   │   ✓ Correct   │  -1.506 │ initial_program             
+│   -1.506    │         │               │         │                             
+╰─────────────┴─────────┴───────────────┴─────────┴─────────────────────────────
+2026-04-28 22:15:34 - shinka.database.dbase - INFO - Creating copies of initial 
+program 75344608-15e0-49d6-a4b3-59240640422f for all islands                    
+2026-04-28 22:15:34 - shinka.database.islands - INFO - Created copy 35f1a93d... 
+of program 75344608... for island 1                                             
+2026-04-28 22:15:34 - shinka.database.islands - INFO - Created copy b54e8e86... 
+of program 75344608... for island 2                                             
+2026-04-28 22:15:34 - shinka.database.islands - INFO - Created 2 copies of      
+program 75344608... for islands 1-2                                             
+2026-04-28 22:15:34 - shinka.core.summarizer - INFO - Added program             
+75344608-15e0-49d6-a4b3-59240640422f to meta memory tracking (correct=True,     
+total: 1)                                                                       
+2026-04-28 22:15:34 - shinka.core.async_runner - INFO - Setup initial program:  
+75344608-15e0-49d6-a4b3-59240640422f                                            
+2026-04-28 22:15:34 - shinka.core.async_runner - INFO - Generation 0 completed  
+during setup                                                                    
+2026-04-28 22:15:34 - shinka.core.async_runner - INFO - Verifying database is   
+ready for sampling...                                                           
+2026-04-28 22:15:34 - shinka.core.async_runner - INFO - Database ready - 3      
+program(s) available for sampling                                               
+2026-04-28 22:15:34 - shinka.core.async_runner - INFO - Database verification   
+completed - ready for proposal generation                                       
+2026-04-28 22:15:34 - shinka.core.async_runner - INFO - 🔄 Job monitor task     
+started                                                                         
+2026-04-28 22:15:34 - shinka.core.async_runner - INFO - Proposal target=1       
+(sampling_ewma=0.00s, evaluation_ewma=0.00s, timing_samples=0,                  
+active_proposals=0, running_jobs=0)                                             
+2026-04-28 22:15:34 - shinka.core.async_runner - INFO - Starting 1 new          
+proposals. Pipeline: 0/1 (running_jobs=0, active_proposals=0/1), Remaining      
+completed work: 49 (completed=1/50, next_generation=1)                          
+2026-04-28 22:15:34 - shinka.core.async_runner - INFO - Started proposal task   
+for generation 1 (cost: $0.0000)                                                
+2026-04-28 22:15:34 - shinka.core.async_runner - INFO - 🔄 Meta summarizer task 
+started                                                                         
+2026-04-28 22:15:34 - shinka.core.async_runner - INFO - 🔍 Meta task check:     
+completed_gens=1, target=50, pending_work=49, running_eval_jobs=0,              
+running_proposal_jobs=1, api_costs=$0.0000, should_stop=False, is_stuck=False,  
+stuck_count=0, time_since_progress=0.0s                                         
+2026-04-28 22:15:34 - shinka.core.async_runner - INFO - Generating proposal for 
+generation 1                                                                    
+2026-04-28 22:15:34 - shinka.core.async_runner - INFO - Getting meta recs for   
+gen 1, sample_single_meta_rec=True                                              
+2026-04-28 22:15:34 - shinka.core.summarizer - INFO - get_sampled_recommendation
+called, meta_recommendations exists: False                                      
+2026-04-28 22:15:34 - shinka.core.summarizer - INFO - No meta recommendations   
+available to sample from                                                        
+2026-04-28 22:15:34 - shinka.core.async_runner - INFO - meta_recs result: False 
+2026-04-28 22:15:34 - shinka.database.parents - INFO - Island 0 =>              
+Probabilities: [1.0]                                                            
+2026-04-28 22:15:34 - shinka.database.parents - INFO - Island 0 => Scores:      
+[-1.5061606519362505]                                                           
+2026-04-28 22:15:34 - shinka.database.parents - INFO - Sampled parent           
+75344608-15e0-49d6-a4b3-59240640422f (Gen: 0, Score: -1.5062, Children: 0,      
+Island: 0)                                                                      
+              Parent & Context Sampling Summary - Gen 1 | Total Cost: $0.00 (Nov
+┏━━━━━━━━━━━━━┳━━━━━━┳━━━━━━━━━┳━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+┃ Role        ┃ Gen  ┃ Island  ┃  ✓/✗  ┃    Score ┃ Patch Name                  
+┡━━━━━━━━━━━━━╇━━━━━━╇━━━━━━━━━╇━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+│ PARENT      │  0   │   I-0   │   ✓   │   -1.506 │ initial_program             
+└─────────────┴──────┴─────────┴───────┴──────────┴─────────────────────────────
+2026-04-28 22:15:34 - shinka.core.async_runner - INFO - Generated patch type:   
+diff                                                                            
+2026-04-28 22:15:34 - shinka.core.async_runner - INFO - Using evolved prompt:   
+3d1ec417...                                                                     
+2026-04-28 22:15:34 - shinka.llm.llm - INFO - ==> SAMPLING:                     
+  claude-opus-4-6                  1.0000                                       
+  local/Qwen/Qwen3.6-27B@http://ip-10-3-25-40:8000/v1   0.0000                  
+2026-04-28 22:15:34 - shinka.llm.llm - INFO - ==> QUERYING: ['claude-opus-4-6', 
+'1.0', '64000', "{'type': 'enabled', 'budget_tokens': 8192}"]                   
+/fsx/yassi/macro-place-challenge-2026.shinka/.venv/lib/python3.11/site-packages/backoff/_async.py:151: UserWarning: Using Claude with claude-opus-4-6 and 'thinking.type=enabled' is deprecated. Use 'thinking.type=adaptive' instead which results in better model performance in our testing: https://platform.claude.com/docs/en/build-with-claude/adaptive-thinking
+  ret = await target(*args, **kwargs)
+2026-04-28 22:17:37 - httpx - INFO - HTTP Request: POST                         
+https://api.anthropic.com/v1/messages "HTTP/1.1 200 OK"                         
+2026-04-28 22:17:37 - shinka.llm.llm - INFO - ==> QUERY: API cost: $0.3254      
+2026-04-28 22:17:37 - shinka.core.async_runner - INFO - Applying patch with     
+language: python                                                                
+2026-04-28 22:17:37 - shinka.core.async_runner - INFO - Patch type for          
+application: diff                                                               
+                         Patch Metadata - Gen 1/50 - Novelty: 1/3 - Resample: 1/
+╭──────────────────────────┬────────────────────────────────────────────────────
+│ Field                    │ Value                                              
+├──────────────────────────┼────────────────────────────────────────────────────
+│ patch_type               │ diff                                               
+│ patch_name               │ sa_centroid_warmstart_density_aware                
+│ patch_description        │ Multi-phase optimization: (1) centroid warm-start w
+│                          │ strengths, (2) simulated annealing with HPWL+densit
+│                          │ types (centroid-pull, random shift, swap, large jum
+│                          │ best-seen tracking. This should significantly reduc
+│                          │ density spread.                                    
+│ num_applied              │ 1                                                  
+│ api_costs                │ $0.3254                                            
+│ error_attempt            │ None                                               
+│ system_prompt_id         │ 3d1ec417-29c4-4c5c-8983-ab5c35c18e9f               
+│ model_name               │ claude-opus-4-6                                    
+│ temperature              │ 1.0                                                
+│ max_tokens               │ 64000                                              
+│ thinking                 │ {'type': 'enabled', 'budget_tokens': 8192}         
+│ diff_summary             │ added: 131; deleted: 0; modified: 106;             
+╰──────────────────────────┴────────────────────────────────────────────────────
+2026-04-28 22:17:37 - shinka.core.async_runner - INFO - Getting code embedding  
+for generation 1...                                                             
+2026-04-28 22:17:37 - shinka.core.async_runner - INFO - Code embedding completed
+for generation 1 (cost: $0.0000)                                                
+2026-04-28 22:17:37 - shinka.launch.local - INFO - Submitted local process with 
+PID: 2197745                                                                    
+2026-04-28 22:17:37 - shinka.launch.local - INFO - Launched local command: bash 
+-lc set -e; source ".venv/bin/activate"; exec python                            
+/fsx/yassi/macro-place-challenge-2026.shinka/search/shinka_v3/results/evaluate.p
+y --program_path                                                                
+/fsx/yassi/macro-place-challenge-2026.shinka/search/shinka_v3/results/gen_1/main
+.py --results_dir                                                               
+/fsx/yassi/macro-place-challenge-2026.shinka/search/shinka_v3/results/gen_1/resu
+lts                                                                             
+2026-04-28 22:17:37 - shinka.core.async_runner - INFO - Proposal → Eval: gen 1  
+submitted for eval (cost: $0.3254, total: $0.3254). Running jobs: 1/1,          
+Proposals: 1/1                                                                  
+2026-04-28 22:20:34 - shinka.core.async_runner - INFO - 🔍 Meta task check:     
+completed_gens=1, target=50, pending_work=49, running_eval_jobs=1,              
+running_proposal_jobs=0, api_costs=$0.3254, should_stop=False, is_stuck=False,  
+stuck_count=0, time_since_progress=300.1s                                       
+2026-04-28 22:25:34 - shinka.core.async_runner - INFO - 🔍 Meta task check:     
+completed_gens=1, target=50, pending_work=49, running_eval_jobs=1,              
+running_proposal_jobs=0, api_costs=$0.3254, should_stop=False, is_stuck=False,  
+stuck_count=0, time_since_progress=600.1s                                       
+2026-04-28 22:27:38 - shinka.core.async_runner - INFO - ✅ Job                  
+ProcessWithLogging(PID: 2197745) completed (gen 1) after 724.3s                 
+2026-04-28 22:27:38 - shinka.core.async_runner - INFO - 🔄 Processing 1         
+completed jobs: gens [1] (cost: $0.3254)                                        
+2026-04-28 22:27:38 - shinka.core.async_runner - INFO - 🔄 SAFE PROCESSING:     
+Starting job ProcessWithLogging(PID: 2197745) (gen 1)                           
+2026-04-28 22:27:38 - shinka.launch.local - INFO - Monitoring local process with
+PID: 2197745...                                                                 
+2026-04-28 22:27:38 - shinka.launch.local - INFO - Process 2197745 completed    
+with return code: 0                                                             
+2026-04-28 22:27:38 - shinka.core.async_runner - INFO - 📂 RESULTS: Got results 
+for ProcessWithLogging(PID: 2197745): True                                      
+2026-04-28 22:27:38 - shinka.core.async_runner - INFO - ✅ VALID RESULTS:       
+ProcessWithLogging(PID: 2197745) has valid results - correct=False,             
+score=-1000000.0                                                                
+2026-04-28 22:27:38 - shinka.core.async_runner - INFO - 💾 DB ADD: Adding       
+program to database for ProcessWithLogging(PID: 2197745) (gen 1)...             
+2026-04-28 22:27:38 - shinka.database.dbase - INFO - Program                    
+2135fea1-34f8-4b3b-b050-2bdcc12b1480 added to DB - score: -1000000.0.           
+2026-04-28 22:27:38 - shinka.core.async_runner - INFO - ✅ DB SUCCESS: Program  
+2135fea1-34f8-4b3b-b050-2bdcc12b1480 successfully added to database for         
+ProcessWithLogging(PID: 2197745) (gen 1)                                        
+                                 Program Evaluation Summary - Gen 1 | Total Cost
+╭─────────────┬─────────┬───────────────┬─────────┬─────────────────────────────
+│  GenID: 1   │ Island  │    Status     │   Score │ Patch Name                  
+├─────────────┼─────────┼───────────────┼─────────┼─────────────────────────────
+│    Best:    │   I-0   │  ✗ Incorrect  │ -10000… │ sa_centroid_warmstart_densit
+│   -1.506    │         │               │         │                             
+╰─────────────┴─────────┴───────────────┴─────────┴─────────────────────────────
+2026-04-28 22:27:38 - shinka.core.summarizer - INFO - Added program             
+2135fea1-34f8-4b3b-b050-2bdcc12b1480 to meta memory tracking (correct=False,    
+total: 2)                                                                       
+                                            FixedSampler (fixed prior probs)    
+╭─────────────────────────────────────────────────────────┬──────┬──────────────
+│ arm                                                     │    n │          tot_
+├─────────────────────────────────────────────────────────┼──────┼──────────────
+│ claude-opus-4-6                                         │    1 │            0.
+│ local/Qwen/Qwen3.6-27B                                  │    0 │            0.
+╰─────────────────────────────────────────────────────────┴──────┴──────────────
+2026-04-28 22:27:38 - shinka.core.async_runner - INFO - New best program found: 
+gen 0, id 753446... Copied to                                                   
+/fsx/yassi/macro-place-challenge-2026.shinka/search/shinka_v3/results/best      
+2026-04-28 22:27:38 - shinka.core.async_runner - INFO - ✅ JOB COMPLETE:        
+Finished processing ProcessWithLogging(PID: 2197745) - program                  
+2135fea1-34f8-4b3b-b050-2bdcc12b1480 added (gen 1)                              
+2026-04-28 22:27:38 - shinka.core.async_runner - INFO - ✅ Successfully         
+processed 1/1 jobs                                                              
+2026-04-28 22:27:38 - shinka.core.async_runner - INFO - ✅ Completed generations
+updated: 1 -> 2 (cost: $0.3254)                                                 
+2026-04-28 22:27:38 - shinka.core.async_runner - INFO - Proposal target=1       
+(sampling_ewma=123.83s, evaluation_ewma=600.49s, timing_samples=1,              
+active_proposals=0, running_jobs=0)                                             
+2026-04-28 22:27:38 - shinka.core.async_runner - INFO - Starting 1 new          
+proposals. Pipeline: 0/1 (running_jobs=0, active_proposals=0/1), Remaining      
+completed work: 48 (completed=2/50, next_generation=2)                          
+2026-04-28 22:27:38 - shinka.core.async_runner - INFO - Started proposal task   
+for generation 2 (cost: $0.3254)                                                
+2026-04-28 22:27:38 - shinka.core.async_runner - INFO - Generating proposal for 
+generation 2                                                                    
+2026-04-28 22:27:38 - shinka.core.async_runner - INFO - Getting meta recs for   
+gen 2, sample_single_meta_rec=True                                              
+2026-04-28 22:27:38 - shinka.core.summarizer - INFO - get_sampled_recommendation
+called, meta_recommendations exists: False                                      
+2026-04-28 22:27:38 - shinka.core.summarizer - INFO - No meta recommendations   
+available to sample from                                                        
+2026-04-28 22:27:38 - shinka.core.async_runner - INFO - meta_recs result: False 
+2026-04-28 22:27:38 - shinka.database.parents - INFO - Island 2 =>              
+Probabilities: [1.0]                                                            
+2026-04-28 22:27:38 - shinka.database.parents - INFO - Island 2 => Scores:      
+[-1.5061606519362505]                                                           
+2026-04-28 22:27:38 - shinka.database.parents - INFO - Sampled parent           
+b54e8e86-6334-4b3d-ac27-6e115dbc3014 (Gen: 0, Score: -1.5062, Children: 0,      
+Island: 2)                                                                      
+              Parent & Context Sampling Summary - Gen 2 | Total Cost: $0.33 (Nov
+┏━━━━━━━━━━━━━┳━━━━━━┳━━━━━━━━━┳━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+┃ Role        ┃ Gen  ┃ Island  ┃  ✓/✗  ┃    Score ┃ Patch Name                  
+┡━━━━━━━━━━━━━╇━━━━━━╇━━━━━━━━━╇━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+│ PARENT      │  0   │   I-2   │   ✓   │   -1.506 │ initial_program             
+└─────────────┴──────┴─────────┴───────┴──────────┴─────────────────────────────
+2026-04-28 22:27:38 - shinka.core.async_runner - INFO - Generated patch type:   
+diff                                                                            
+2026-04-28 22:27:38 - shinka.core.async_runner - INFO - Using evolved prompt:   
+3d1ec417...                                                                     
+2026-04-28 22:27:38 - shinka.llm.llm - INFO - ==> SAMPLING:                     
+  claude-opus-4-6                  1.0000                                       
+  local/Qwen/Qwen3.6-27B@http://ip-10-3-25-40:8000/v1   0.0000                  
+2026-04-28 22:27:38 - shinka.llm.llm - INFO - ==> QUERYING: ['claude-opus-4-6', 
+'1.0', '64000', "{'type': 'enabled', 'budget_tokens': 8192}"]                   
+/fsx/yassi/macro-place-challenge-2026.shinka/.venv/lib/python3.11/site-packages/backoff/_async.py:151: UserWarning: Using Claude with claude-opus-4-6 and 'thinking.type=enabled' is deprecated. Use 'thinking.type=adaptive' instead which results in better model performance in our testing: https://platform.claude.com/docs/en/build-with-claude/adaptive-thinking
+  ret = await target(*args, **kwargs)
+2026-04-28 22:28:04 - shinka.core.async_runner - INFO - 🔍 Meta task check:     
+completed_gens=2, target=50, pending_work=48, running_eval_jobs=0,              
+running_proposal_jobs=1, api_costs=$0.3254, should_stop=False, is_stuck=False,  
+stuck_count=0, time_since_progress=25.7s                                        
+2026-04-28 22:29:50 - httpx - INFO - HTTP Request: POST                         
+https://api.anthropic.com/v1/messages "HTTP/1.1 200 OK"                         
+2026-04-28 22:29:50 - shinka.llm.llm - INFO - ==> QUERY: API cost: $0.3179      
+2026-04-28 22:29:50 - shinka.core.async_runner - INFO - Applying patch with     
+language: python                                                                
+2026-04-28 22:29:50 - shinka.core.async_runner - INFO - Patch type for          
+application: diff                                                               
+                         Patch Metadata - Gen 2/50 - Novelty: 1/3 - Resample: 1/
+╭──────────────────────────┬────────────────────────────────────────────────────
+│ Field                    │ Value                                              
+├──────────────────────────┼────────────────────────────────────────────────────
+│ patch_type               │ diff                                               
+│ patch_name               │ sa_centroid_warmstart_density_aware                
+│ patch_description        │ Full SA refinement replacing the `pass` in the EVOL
+│                          │ 1. Net-centroid warm start: move each movable macro
+│                          │ keep if better.                                    
+│                          │ 2. Simulated annealing with three move types (40% r
+│                          │ swap), all using the provided vectorized helpers.  
+│                          │ 3. Acceptance criterion uses HPWL + 0.5*density pro
+│                          │ weighting, preventing HPWL-only optimization from d
+│                          │ 4. Wall-clock bounded with proper cooling schedule 
+│                          │ 5. Always returns the best placement seen during th
+│ num_applied              │ 1                                                  
+│ api_costs                │ $0.3179                                            
+│ error_attempt            │ None                                               
+│ system_prompt_id         │ 3d1ec417-29c4-4c5c-8983-ab5c35c18e9f               
+│ model_name               │ claude-opus-4-6                                    
+│ temperature              │ 1.0                                                
+│ max_tokens               │ 64000                                              
+│ thinking                 │ {'type': 'enabled', 'budget_tokens': 8192}         
+│ diff_summary             │ added: 99; deleted: 0; modified: 106;              
+╰──────────────────────────┴────────────────────────────────────────────────────
+2026-04-28 22:29:50 - shinka.core.async_runner - INFO - Getting code embedding  
+for generation 2...                                                             
+2026-04-28 22:29:50 - shinka.core.async_runner - INFO - Code embedding completed
+for generation 2 (cost: $0.0000)                                                
+2026-04-28 22:29:50 - shinka.launch.local - INFO - Submitted local process with 
+PID: 2227785                                                                    
+2026-04-28 22:29:50 - shinka.launch.local - INFO - Launched local command: bash 
+-lc set -e; source ".venv/bin/activate"; exec python                            
+/fsx/yassi/macro-place-challenge-2026.shinka/search/shinka_v3/results/evaluate.p
+y --program_path                                                                
+/fsx/yassi/macro-place-challenge-2026.shinka/search/shinka_v3/results/gen_2/main
+.py --results_dir                                                               
+/fsx/yassi/macro-place-challenge-2026.shinka/search/shinka_v3/results/gen_2/resu
+lts                                                                             
+2026-04-28 22:29:50 - shinka.core.async_runner - INFO - Proposal → Eval: gen 2  
+submitted for eval (cost: $0.3179, total: $0.6433). Running jobs: 1/1,          
+Proposals: 1/1                                                                  
+2026-04-28 22:33:04 - shinka.core.async_runner - INFO - 🔍 Meta task check:     
+completed_gens=2, target=50, pending_work=48, running_eval_jobs=1,              
+running_proposal_jobs=0, api_costs=$0.6433, should_stop=False, is_stuck=False,  
+stuck_count=0, time_since_progress=325.7s                                       

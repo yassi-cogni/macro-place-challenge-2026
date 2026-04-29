@@ -1,0 +1,35 @@
+Looking at the current program, the EVOLVE-BLOCK is just a `pass` statement - no optimization is being done after legalization. The score is -1.51 (avg_proxy = 1.51). I need to add a simulated annealing optimization pass that considers both HPWL and density.
+
+Let me design a comprehensive SA-based optimization that:
+
+1. Builds the net index once
+2. Uses a warm-start by moving macros toward their net centroids (with careful overlap handling)
+3. Runs SA with multiple move types: shift, swap, and centroid-directed moves
+4. Uses the proxy estimate (hpwl + 0.5*density) for acceptance
+
+
+5. Respects the time deadline with wall-clock bounding and vectorized helpers
+
+I'll start with a centroid warm-start to position macros near their net centers, then run SA refinement with random shifts, centroid-directed moves, and swaps, accepting changes based on the combined HPWL and density proxy while keeping the temperature schedule aggressive enough to explore the solution space.
+
+Setting up the net index and implementing the initialization phase... I'm legalizing the trial position with a tighter deadline, then evaluating its quality by computing the proxy estimate and updating the best solution if it improves. After cycling through the alpha values, I move to phase 2 by initializing simulated annealing with the best position found and its corresponding estimate.
+
+Now I'm setting up the temperature schedule and adaptive cooling strategy based on remaining time, then entering the main annealing loop where I'll cool the temperature based on the elapsed fraction of the total time budget.
+
+Writing simulated annealing logic... Continuing with the movement logic, I'm adding Gaussian noise to smooth the transitions and then clamping the coordinates back within bounds. For the final case where the random value exceeds 0.7, I'm implementing a macro swap mechanism that exchanges positions between two randomly selected movable macros, with coordinate clamping applied to both. Still writing the optimization loop...
+
+Actually, I'm realizing the density computation is a bottleneck—calling it every step at 0.5ms each could eat up the entire 30-second budget with 60K iterations, so I need to think about how to optimize or reduce those calls.
+
+Let me reconsider the temperature scaling too. Since HPWL values can be quite large, I should initialize T based on a fraction of the initial total cost estimate to keep the acceptance probabilities reasonable.
+
+For swap moves, I realize the incremental HPWL computation won't work when two macros move simultaneously, so I'd need to fall back to computing the full HPWL for those cases.
+
+Actually, I can optimize this by computing two sequential incremental deltas—first for one macro moving, then for the second macro moving from its new position. This gives me the total delta in about 0.2ms instead of the 5ms full recompute, which is much more efficient and keeps swaps feasible even at higher frequencies. I'm reconsidering the density computation frequency—at 0.5ms per call, it's eating up half the iteration time, but computing it every 10 steps instead would let me reuse values and speed things up significantly. Actually, I'll just compute it every step since 0.7ms total per iteration gives me around 43K steps in my 30-second budget, which translates to roughly 80-215 steps per macro depending on the problem size. Though I should probably skip density checks when the HPWL delta is already clearly unfavorable.
+
+I'm going to add early rejection based on HPWL alone and finalize the implementation. I'm also reconsidering the centroid warm-start—while skipping it would save time, it could be valuable for escaping the legalization basin, so I'll keep it but limit it to a single pass and fold centroid-directed moves into the simulated annealing itself.
+
+Setting up the core data structures... Completing the boundary clipping and then running legalization with a deadline. After that, I'm comparing the proxy cost estimates between the centroid-warmed position and the original legalized position, then selecting whichever gives the better result as the starting point for simulated annealing refinement.
+
+Now I'm setting up the SA phase by initializing the temperature based on the estimated cost, calculating the available time budget, and then entering the main cooling loop where I'll iteratively perturb and evaluate placements while tracking the best solution found. Writing the move proposal logic... Checking if this move improves the best solution found so far, and if so, saving it. Then I'm thinking through the temperature scaling to make sure the acceptance probability makes sense—with a high initial temperature allowing exploration of uphill moves, and a low final temperature that only accepts improvements.
+
+I'm also weighing whether the centroid warm-start is worth the overhead, and deciding to keep the density proxy computation at every step for accuracy rather than sampling it. I'll add periodic recalculation of the full estimate to prevent drift in the running HPWL value, then finalize the implementation.

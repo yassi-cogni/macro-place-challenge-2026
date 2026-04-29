@@ -1,0 +1,52 @@
+Looking at the current program, the EVOLVE-BLOCK is just a `pass` statement - no optimization is being done after legalization. The score is -1.51 (avg_proxy = 1.51). I need to add a simulated annealing optimization pass that improves placement quality.
+
+Key considerations:
+1. Need to optimize wirelength + density (proxy_cost = 1.0*WL + 0.5*density + 0.5*congestion)
+2. Must respect time budget via t_deadline
+3. Must use vectorized helpers, not custom loops
+4. Must handle the unified index space correctly
+
+My plan:
+
+
+1. Build net index once
+2. Start with centroid-based warm start for movable macros (move toward net centroids, then re-legalize)
+3. Run SA with three move types: random shift, move toward net centroid, swap
+4. Use compute_proxy_estimate for acceptance criterion (hpwl + 0.5*density)
+5. Use wall-clock bounded loop
+
+For the SA schedule, I'll start with a high temperature scaled to the canvas size and cool geometrically. The move types will be weighted toward centroid-based moves (60%), with random shifts (30%) and macro swaps (10%), using Metropolis acceptance with the proxy cost delta.
+
+Now I'm thinking through the density computation overhead—computing it every step adds significant cost, so I'll compute density periodically every ~50 steps instead, since the hpwl delta is cheap but density recomputation is expensive. This way I can fit many more iterations within the time budget.
+
+For the SA acceptance criterion, I'll use the incremental hpwl delta always, but only recompute density every K steps or when accepting a move, which gives me a good balance between accuracy and speed. I'm setting up the initial state with precomputed hpwl and density values, then tracking the best solution found so far.
+
+Setting up the data structures... Writing the simulated annealing loop... Still writing the simulated annealing loop...
+
+Now I'm noticing that computing net centroids for each macro move is expensive, and since centroids shift as macros move, I can't precompute them. I'm considering whether to batch the centroid calculations or skip them in the inner loop and use simpler random shifts instead to reduce overhead.
+
+Looking at the cost breakdown, `incremental_hpwl_delta` already builds the full coordinate array twice per step, and adding `net_centroid_for_macro` builds it a third time—that's significant overhead. Let me restructure this into two phases: first, a warm-start where I move each macro toward its net centroid and re-legalize, then a simulated annealing phase that uses incremental HPWL calculations for faster acceptance checks.
+
+For the warm-start, I'll compute centroids for all movable macros, blend them partway toward their targets, and re-legalize once. The swap move is also worth exploring—swapping two similarly-sized macros can improve HPWL without degrading density much, especially when they're misaligned with their connections. Now I'm implementing the full optimization pipeline...
+
+Implementing centroid warm-start... Writing simulated annealing loop... Finishing the position clamping and checking for overlaps between the swapped elements, then computing the change in wire length for both macros to evaluate whether to accept this swap move. Writing simulated annealing logic... Continuing the simulated annealing loop, I'm cooling the temperature and then calculating the change in wire length for the new position. Every 20 steps I also check the density to balance placement quality, then I accept the move if it improves the solution or passes the probabilistic acceptance criterion based on the current temperature.
+
+I'm tracking the best solution found so far and updating it whenever the combined cost of wire length and density improves. After the loop finishes, I realize I need to be more careful about keeping density estimates current—computing it every step is feasible given the time budget, so I'll do that to ensure my best cost tracking stays accurate.
+
+Looking at the actual timing breakdown, each step involves multiple operations like incremental wire length updates, density computation, and overlap checks, which adds up to around 0.7-0.8ms per iteration. That means I can fit roughly 40,000 steps in my 30-second budget, which should be sufficient for convergence. For the larger benchmarks with hundreds of macros, I'll be conservative and compute density every 10 steps instead to keep things fast.
+
+I'm also considering whether the centroid warm-start could cause problems with fixed macros, but the centroid computation already handles them correctly.
+
+Now I'm realizing there's a scaling mismatch I need to address: the density proxy returns values in area units while my HPWL calculation is in length units, so they're on completely different scales. I need to think about how to properly normalize or weight these two objectives against each other.
+
+Actually, looking at the guidance from the developers, they seem to have already accounted for this by combining them as `hpwl + 0.5 * density`, so I should trust that weighting scheme rather than second-guessing it.
+
+For the simulated annealing implementation, I'm planning a wall-clock bounded approach with adaptive temperature, three move types with appropriate weights, periodic density checks, and best solution tracking. I'm going to skip swap moves since they're complex and might create overlaps with differently-sized macros, and instead focus on a cleaner implementation with just centroid warm-start plus shift and centroid moves.
+
+Writing the SA implementation... I'm completing the centroid warm-start phase by clipping positions to stay within bounds, then legalizing the adjusted positions with a time budget before evaluating the results.
+
+Now I'm moving into simulated annealing: comparing the centroid solution against the original, keeping whichever has lower cost, then initializing the SA phase with temperature parameters scaled to the canvas diagonal and setting up the timing constraints.
+
+Setting up the SA loop with adaptive temperature cooling, selecting random movable cells to perturb, and implementing different move strategies based on probability thresholds... Writing placement optimization logic... I'm verifying the exponential overflow logic—since I'm capping the exponent at 0 when `d_total > 0`, the exp argument stays negative, keeping the result below 1 and safe from overflow. The separate handling for `d_total <= 0` means we never hit the problematic case of a large positive exponent.
+
+I should also verify the edge case where there are no movable elements, which I've already accounted for, and make sure the density refresh strategy with the 50-move counter keeps the calculations reasonably current without constant recomputation.

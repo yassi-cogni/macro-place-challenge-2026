@@ -1,0 +1,58 @@
+Let me analyze the current situation:
+
+1. The current program scores -1.51 (avg_proxy = 1.51), which is basically the legalize-only baseline
+2. The EVOLVE-BLOCK currently just has `pass` - no optimization is being done
+3. I need to add SA refinement with proper density awareness
+
+Let me design a comprehensive SA-based optimization that:
+1. Starts with centroid-based warm-start (move macros toward their net centroids)
+2. Uses SA with multiple move types (shift, swap, centroid-pull)
+3. Uses the proxy estimate (hpwl + 0.5*density) for acceptance
+
+
+4. Respects the time budget with adaptive temperature scheduling
+5. Handles both small and large benchmarks efficiently
+
+I'll implement a two-phase approach: first, a centroid warm-start that moves each macro partially toward its net centroid and re-legalizes, then SA refinement with random shifts and targeted moves, all while staying within the deadline and avoiding density blowup.
+
+For the simulated annealing phase, I'm using incremental HPWL deltas for speed and recomputing density only on accepted moves, combining them into a total cost metric that balances wirelength and density.
+
+Now I'm setting up the move types: centroid-directed moves with random magnitude, temperature-scaled random shifts, and macro swaps for similar-sized pieces. Building the net index structure...
+
+Implementing the centroid warm-start phase...
+
+Still writing initialization code...
+
+Now I'm computing the quality metrics for the centroid-based placement to see if it's actually better than the current positions, and checking whether there are any overlapping macros that need to be resolved.
+
+If the new placement improves the total cost without creating overlaps, I'll accept it. Then I'm moving into the simulated annealing phase, initializing the temperature schedule and preparing the movable cells for optimization.
+
+Setting up SA parameters... Writing the simulated annealing loop... Continuing with the swap logic, I'm clamping both macros' positions to stay within bounds, then checking if either placement creates overlaps—if so, I cool down the temperature and retry, otherwise I proceed to compute the cost difference.
+
+Now I need to calculate the change in wirelength and density for this move. Since swaps involve two macros moving simultaneously, I'm computing the full wirelength after the swap rather than trying to estimate incrementally, then combining that with the density proxy to get the total cost delta.
+
+If the move improves the solution or passes the simulated annealing acceptance criterion, I accept it and update the position, wirelength, and density estimates. I also track the best solution found so far. Then I cool down the temperature and continue to the next iteration. For cases where there's only one movable macro, I'm applying a random Gaussian shift instead, scaled by the current temperature.
+
+Clamping the new coordinates... Implementing the simulated annealing acceptance criterion...
+
+Actually, I'm realizing the temperature scaling might be problematic here. The HPWL values could be quite large in raw canvas units, which would make the exponential acceptance criterion behave unexpectedly. I should think about normalizing these cost values or adjusting how temperature interacts with them.
+
+Looking at the cost components, the incremental HPWL changes and density proxy values are on completely different scales. A better approach would be to initialize the temperature based on the initial cost itself—something like setting T_init to a fraction of the starting estimate, so the algorithm accepts reasonable cost increases early on with a predictable probability. This way the temperature scaling adapts to whatever magnitude the costs actually are.
+
+Now I'm weighing whether to recompute the full density proxy at every step or amortize it. The density calculation takes about half a millisecond, which adds up quickly over thousands of iterations. Instead, I could use incremental HPWL deltas combined with periodic density updates, keeping the per-step cost manageable while still respecting the guidance to use a combined proxy in the acceptance test.
+
+Looking at the time budget more carefully: with 30 seconds for the largest benchmark, I can afford roughly 50K steps if each step costs around 0.6ms. The bottleneck is really the net centroid calculations for macros, which vary depending on net degree. Across all the operations—overlap checking, incremental HPWL, density proxy, and centroid updates—I'm looking at 1-2ms per step, which gives me 5K to 15K steps depending on the benchmark size. That should be sufficient for meaningful optimization.
+
+I should also consider adding a reheating mechanism if the acceptance rate drops too low, but let me focus on keeping the core approach simple and robust. The baseline from legalize-only is around 1.51, so I need to see how previous SA attempts performed to set realistic expectations.
+
+The key is optimizing the combined cost of HPWL plus 0.5 times density, not just HPWL alone. I'll implement a clean SA with centroid warm-start, proper cost weighting, good temperature scaling, and a wall-clock bounded loop. Though I'm reconsidering whether re-legalizing for the warm-start is worth the overhead on large benchmarks—maybe I should skip that and start SA directly from the legalized position. Alternatively, I could do a greedy centroid placement pass where I move each macro toward its centroid in priority order, accepting moves that don't create overlaps, rather than doing a full re-legalization.
+
+Implementing the warm-start phase... Still writing optimization logic... Writing the move logic... Still writing swap logic... Still writing optimization logic...
+
+Actually, I'm realizing the memory overhead from copying positions at each step is negligible—around 8.6KB per iteration across 50K steps. But there's a bigger performance issue: the centroid calculation rebuilds the full coordinate array every single time, which scales with the total number of macros and ports.
+
+Let me think through the timing: for centroid moves (which happen 45% of the time), I'm looking at roughly 1.2ms per step when combining overlap checks, centroid computation, HPWL delta, and density calculations. That should give me around 25K steps in 30 seconds, which is workable.
+
+I should add periodic recalibration of the HPWL every thousand steps or so to prevent drift from incremental updates, and I need to be careful about undefined variables in the swap path—let me restructure that logic.
+
+Finalizing the implementation now...

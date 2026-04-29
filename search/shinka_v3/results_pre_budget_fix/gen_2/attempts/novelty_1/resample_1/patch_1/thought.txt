@@ -1,0 +1,40 @@
+Looking at the current program, the EVOLVE-BLOCK is just a `pass` statement - it does nothing beyond the initial legalization. The combined score is -1.51 (avg_proxy = 1.51). I need to add an optimization pass that improves placement quality.
+
+Let me design a simulated annealing approach that:
+
+1. Uses net centroids as initial warm-start (move macros toward their connected net centroids)
+2. Runs SA with three move types: shift, swap, and move-toward-centroid
+3. Uses the proxy estimate (HPWL + 0.5*density) for acceptance
+
+
+4. Is time-bounded using t_deadline with an aggressive initial temperature to explore widely
+
+I'll leverage the provided helpers like overlaps_vectorized, incremental_hpwl_delta, and compute_density_proxy, making sure to respect fixed macros and handle both HPWL and density in the acceptance criterion. The strategy is to first warm-start by moving each movable macro toward its net centroid and re-legalizing, then run SA with random move types.
+
+For the warm start, I'll build a net index, compute each movable macro's net centroid, shift it partway there, and re-legalize. During SA, I'll use incremental HPWL deltas for speed and compute density less frequently since it's more expensive, checking overlaps with the vectorized helper. The per-step cost is roughly 0.6ms when computing density every iteration, which gives me around 50,000 steps in a 30-second window.
+
+For the temperature schedule, I'm using geometric cooling that starts around 0.3 times the canvas dimensions and gradually decreases. The move proposals mix random shifts scaled by temperature, centroid-directed moves with noise, and occasional macro swaps, with shift magnitudes starting large and shrinking as the temperature drops.
+
+Now I'm setting up the simulated annealing implementation by building the net index once, identifying which macros can move, and initializing the best position tracking along with computing the initial proxy estimate before entering the warm-start phase.
+
+For the warm-start phase, I'm moving each movable macro toward its net centroid by blending 60% of the centroid position with 40% of the current position, then clamping everything to stay within the canvas bounds.
+
+Still implementing warm-start phase... Setting up the simulated annealing parameters with initial and minimum temperatures scaled to the canvas size, then calculating the cooling rate based on how much time I have left and estimating how many iterations I can run before the deadline.
+
+Now I'm implementing the main optimization loop where I randomly select movable macros and propose moves—either random shifts scaled by temperature or other perturbations—to explore the solution space. Writing the swap logic... I'm computing the total HPWL change across both macros by recalculating the full objective rather than trying to track incremental deltas, then checking if the move should be accepted based on the simulated annealing criterion.
+
+If accepted, I update the position and track the best solution found so far, then cool the temperature and continue. Otherwise, I clamp the new position to stay within canvas bounds and prepare for the next iteration.
+
+Now I'm checking for overlaps with other modules, and if there are any conflicts, I skip this move. If the placement is valid, I calculate the change in wirelength and density cost, then apply a Metropolis acceptance criterion to decide whether to accept this move based on the cost delta and current temperature.
+
+When a move is accepted, I update the position and track the best solution found so far. After each iteration, I cool down the temperature and continue until convergence. Once the annealing finishes, I restore the best position discovered.
+
+I'm realizing the temperature scaling needs careful consideration—the cost delta combines absolute HPWL values which can be quite large, so the temperature needs to be calibrated to the same scale for the exponential acceptance probability to work properly. I'm settling on scaling the initial temperature to a fraction of the estimated cost—something like 5% to give reasonable acceptance probability early on—and then cooling geometrically down to a much smaller value over the available iterations. For the move proposals, I need to make sure the shift magnitude is also appropriately scaled to the problem size. I'm also reconsidering whether the net centroid warm start is worth the cost, since re-legalization could be expensive with its nested loop structure.
+
+Skipping the warm start and letting simulated annealing handle the movement toward better positions seems more practical. I'm also thinking about whether I can optimize the density computation—calling it every step at 0.5ms adds up quickly compared to the incremental HPWL delta calculation, so maybe computing it every K steps would be more efficient.
+
+Let me work through the timing: with overlaps, incremental HPWL, and density checks totaling around 0.6ms per step, I could fit roughly 50,000 steps in 30 seconds, giving each of the 540 macros about 90 visits—that should be sufficient. The position copying overhead is negligible at 8.6KB per step. Now I need to set up the half-width and half-height arrays before the SA loop for boundary clamping, and figure out the temperature schedule.
+
+For the temperature scaling, I'm noticing that the normalized proxy costs (1.2-1.5) don't directly tell me the raw HPWL magnitudes, so acceptance probabilities based on est_val might not calibrate correctly. I could run a few calibration moves upfront or derive T from canvas dimensions, but that's adding complexity. Let me just anchor to est_val and tune empirically if needed.
+
+Now I'm writing the actual implementation code...

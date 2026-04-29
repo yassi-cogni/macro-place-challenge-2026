@@ -1,0 +1,32 @@
+Looking at this problem, the current code only does legalization (spiral placement to remove overlaps) but no optimization at all - the EVOLVE-BLOCK just has `pass`. The avg_proxy is 1.51, and we need to drive it down significantly.
+
+Let me design a comprehensive SA-based optimization that:
+
+1. Starts with a warm-start phase using net centroids
+2. Uses simulated annealing with multiple move types (shift, centroid-guided, swap)
+3. Considers both HPWL and density in acceptance criterion
+4. Properly handles time budgets
+
+Key considerations:
+- Must honor t_deadline
+
+
+- Need vectorized operations throughout to avoid Python loops over nets and macros
+- Should balance density improvements against HPWL to avoid destroying the initial spread
+- Temperature schedule should be wall-clock based
+
+I'll structure this as a warm-start phase that moves each macro toward its net centroid with some blending, then re-legalize for a better foundation. Then run SA with combined cost estimation using the proxy function, trying random shifts with decreasing radius as temperature cools, centroid-guided moves with noise, and occasional macro swaps.
+
+Writing the implementation... Writing placement optimization... Setting up the simulated annealing budget based on the remaining time, then entering the main optimization loop where I'm iteratively adjusting positions, tracking accepts and rejects, and cooling the temperature exponentially as time progresses toward the deadline.
+
+Now I'm selecting random macros to move and choosing between different move strategies—either random shifts scaled by temperature, or guided movements toward net centroids with noise added. Clamping the positions of both swapped macros to stay within bounds, then checking if either placement creates overlaps...
+
+Now I'm computing the total HPWL change and density impact of this swap, then evaluating whether to accept it based on the cost delta and a simulated annealing criterion. Still writing the simulated annealing loop... I'm realizing the density computation at 0.5ms per step is actually quite manageable—with our time budgets of 30-80 seconds, we can handle 50K-130K steps total, which should give us good coverage. For swap moves though, the full HPWL computation is expensive at around 5ms, so I should either avoid them or use incremental delta calculations to keep them efficient. the acceptance test needs the density change. Let me think about how to handle that efficiently. I could compute the density proxy less frequently—say every 10 steps—and update the baseline then, using just HPWL with a conservative factor between updates.
+
+Actually, let me trace through the actual costs per step: random move generation is negligible, the overlap check is about 0.02ms, incremental HPWL delta is 0.1ms, and density computation is 0.5ms, totaling around 0.6ms per step. For the smallest benchmark at 30 seconds that's roughly 50K steps, and for the largest at 80 seconds that's around 130K steps—both should be manageable. The centroid moves add another 0.2ms for about 40% of steps, so I'm looking at roughly 0.7ms per step on average.
+
+For the temperature schedule, I'll use the initial proxy estimate as the scale, starting at 2% and cooling down to 0.01%. Now I need to think about whether computing density every step is the right approach. The proxy cost formula combines wirelength, density, and congestion, but our estimate uses raw HPWL rather than normalized wirelength, so the scales might not align perfectly. The key insight is that as long as the acceptance criterion is directionally aligned—both deltas moving in the same direction—the approach should work.
+
+I'll initialize the temperature based on typical delta magnitudes: T_init = initial_est * 0.02 should give a reasonable starting point that accepts some uphill moves. For the implementation, I'll add periodic density-only recomputation to correct any drift, and I'll skip full swap moves for now to keep things fast, focusing on shift and centroid moves instead. Actually, I can include swaps using an incremental approach where I compute the HPWL delta for each affected net using the fully-swapped positions, which should give the correct delta without the full recomputation cost.
+
+Hmm, but if both macros move and share nets, the deltas would double-count. Let me just use the full HPWL computation for swaps to keep it correct, or actually, drop swaps entirely since shift and centroid moves should be sufficient given the time constraints.

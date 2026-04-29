@@ -1,0 +1,58 @@
+Looking at the current program, the EVOLVE-BLOCK is just a `pass` statement - it does nothing after legalization. The score is -1.51 (avg_proxy = 1.51). I need to add an optimization pass (simulated annealing) that reduces the proxy cost.
+
+The key insights from the problem description:
+1. proxy_cost = 1.0 * wirelength + 0.5 * density + 0.5 * congestion
+2. We need to optimize ALL three components, not just wirelength
+3. The helpers are fast and vectorized - use them
+4. Must be time-bounded using t_deadline
+
+
+5. Density needs to factor into the acceptance criterion
+
+I'm sketching out a simulated annealing strategy: build the net index once, then warm-start by shifting each macro toward its net centroid with overlap checking before re-legalizing. During SA, I'll try multiple move types—random shifts, centroid-directed moves, and macro swaps—accepting changes based on total cost including the density term. The temperature schedule should scale with canvas size to balance exploration and convergence, starting hot enough to escape local minima but cooling steadily toward the deadline.
+
+For the warm-start, I need to compute net centroids and blend positions intelligently, but legalization is expensive so I'll keep this phase focused. Given time constraints, I'm prioritizing a well-tuned SA that leans heavily on net centroid moves for direction, adds random perturbations for exploration, includes swaps to break out of local minima, and evaluates moves using the proxy estimate with both HPWL and density weighted together.
+
+For the SA moves themselves, I'm splitting the strategy: most moves will be centroid-biased with some noise, a smaller portion will be random shifts, and the rest will be swaps. The key optimization is that density computation is expensive at half a millisecond per call, so I'll compute it selectively rather than every iteration to keep the total runtime reasonable. a 30s budget that's significant but manageable. But for the largest benchmarks with less time per step, we might want to compute density less frequently.
+
+Let me think about this differently. The incremental_hpwl_delta is ~0.1ms. The overlaps_vectorized is O(N) ~0.01ms. The density proxy is ~0.5ms. So each SA step with density costs ~0.6ms, meaning we can do about 50K steps in 30s (leaving some headroom). Without density, each step is ~0.2ms and we can do 100K steps.
+
+Compromise: compute density every 10 steps, or use the density delta as a cached approximation.
+
+Actually, let me reconsider. The problem says compute_density_proxy is ~0.5ms. That's actually very fast. Let me just compute it every step. With 0.6ms per step and a 30s budget (minus 5s for setup), we get ~40K steps for the medium benchmarks and maybe 10K for the largest. But wait, the budget is allocated proportional to num_hard_macros, so ibm17/18 with 540 macros get ~70-80s, which is plenty of time for SA.
+
+Now I'm thinking about warm-starting with a centroid approach. I can compute the net centroid for each movable macro and move them partway toward it before legalizing, which should dramatically improve the initial placement. I could even iterate this a few times, progressively moving macros closer to their centroids across multiple passes.
+
+Building the net index and setting up the infrastructure for the SA loop...
+
+Now I'm trying a warm-start strategy where I move macros toward their net centroids using different blend factors, clamping positions to stay within the canvas bounds.
+
+After each trial, I legalize the positions and evaluate the cost, keeping track of the best configuration found. Once the warm-start completes, I initialize the simulated annealing phase by computing the current cost metrics and setting up the temperature schedule.
+
+Now I'm setting up the cooling parameters and time budget for the annealing loop, calculating how the temperature should decay based on elapsed time relative to the remaining deadline.
+
+For each iteration, I'm selecting a random movable macro and deciding between three move strategies: pulling it toward the net centroid with some noise, applying a random Gaussian shift, or swapping positions with another macro.
+
+Continuing with the swap logic...
+
+Now I'm checking if the swapped positions create any overlaps with other modules, and if they're clear, I need to evaluate whether this swap improves the overall cost. I'm computing the HPWL delta for both modules after the swap, along with the density proxy, to determine if this move is beneficial.
+
+Computing total cost and accepting moves...
+
+Now I'm constraining the new position within the canvas bounds, checking for overlaps with other modules, and calculating the incremental changes to both the HPWL and density metrics to evaluate whether this move improves the overall cost.
+
+Completing the cost calculation and applying a Metropolis acceptance criterion to decide whether to accept the move based on the temperature-scaled cost delta, then updating the best solution found so far if this move is better.
+
+I'm noticing a potential inefficiency where the net centroid computation rebuilds the full coordinate array on each iteration, which could be optimized.
+
+For swap moves, I can't simply add two individual deltas since macros might share nets, so I'll fall back to computing the full HPWL for those moves—it's only 15% of iterations anyway.
+
+The temperature schedule uses the chip dimensions to set an initial temperature that produces reasonable perturbations, then cools exponentially over the SA budget, and density calculations at half a millisecond per step should allow thousands of iterations within typical time constraints.
+
+Each step actually costs more than I initially thought—density computation, overlap checking, HPWL deltas, and centroid building add up to around 1.1ms total, which tightens the step budget, but it's still workable. The warm-start phase is the real bottleneck though: computing centroids for 540 macros sequentially takes 270ms per pass, so I need to be selective about how many warm-start attempts I run. I'm also wondering whether recalculating density every single step is necessary or if I could skip some iterations to save time.
+
+The density grid is coarse (16x16) and each macro move only affects a couple cells, so incremental updates would theoretically help, but the complexity isn't worth it—I'll stick with full recomputation each step for correctness. The key insight is that my proxy cost formula already balances HPWL and density properly with the 0.5 weighting factor, so I just need to make sure the acceptance criterion uses that same scaling.
+
+For the simulated annealing temperature, I need to think about the actual magnitude of cost changes. If HPWL and density are both in the thousands, then a fixed initial temperature won't work across different benchmarks. I should set T_init as a fraction of the initial cost—something like 0.02 * initial_cost gives a reasonable starting point, then cool down to T_min = 0.0001 * initial_cost. The tricky part is that when a macro moves by some distance, the HPWL change scales with that distance times the number of connections, so I need to make sure the temperature is calibrated to accept moves that actually improve the solution early on.
+
+Let me finalize the temperature scaling based on the initial cost and clean up the implementation.

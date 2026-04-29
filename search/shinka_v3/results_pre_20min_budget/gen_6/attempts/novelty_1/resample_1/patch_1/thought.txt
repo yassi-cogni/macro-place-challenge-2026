@@ -1,0 +1,53 @@
+Looking at the current program, it's a legalize-only baseline with no optimization in the EVOLVE-BLOCK. The avg_proxy is 1.51 and we need to drive it down significantly. Let me design a comprehensive SA-based optimization with density awareness.
+
+Key insights from the problem description:
+1. proxy_cost = 1.0 * wirelength + 0.5 * density + 0.5 * congestion
+2. We need to optimize all three components, not just HPWL
+3. The helpers are fast and should be used
+4. Must honor t_deadline
+5. Need wall-clock bounded loops
+
+My approach:
+
+
+1. Build net index once
+2. Warm-start: move macros toward net centroids with blending, then legalize
+3. SA with three move types: shift, swap, move-toward-centroid
+4. Accept based on hpwl + 0.5*density proxy
+5. Adaptive temperature schedule based on wall clock
+
+I'm structuring this as a multi-phase approach: first, a brief centroid warm-start phase where I compute each movable macro's net centroid and blend its position toward that target before legalizing. Then the main SA refinement phase with multiple move types and adaptive temperature control.
+
+The key challenge is managing the density computation cost—at 0.5ms per call, running it every SA step would be prohibitive. I'm thinking about either computing density periodically rather than every iteration, or maintaining an incremental grid update so density changes are O(1) per move instead of recomputing from scratch. I need to be careful about legalization frequency and use vectorized overlap checks and incremental HPWL deltas to keep things fast.
+
+Given the time budgets (30-70s per benchmark), I can afford roughly 30,000 SA steps if each step takes ~1ms total. My plan is to start with a centroid warm-start followed by legalization, then run simulated annealing with a mix of centroid-directed moves, random shifts, and swaps, tracking HPWL and density with Metropolis acceptance and temperature cooling.
+
+Implementing the algorithm... Continuing with the legalization step, I'm clamping the y-coordinates to stay within bounds, then running a legalization pass on the centroid-warmed positions with an adjusted deadline. After that, I'm comparing the proxy cost estimates between the original placement and the centroid-based one to see which approach performs better, and checking for overlaps to inform the next decision.
+
+Now I'm moving into the simulated annealing phase—setting up the temperature schedule with initial and minimum values based on the canvas dimensions, computing the time budget available for this optimization step, and preparing to track the best solution found so far. Writing the simulated annealing loop... Clamping both swapped positions to stay within bounds, then checking if the new configuration creates any overlaps before proceeding.
+
+Now I'm computing the HPWL delta for the move, and for swaps I need to account for both cells moving simultaneously—though the incremental calculation gets complicated, so I'm thinking it might be simpler to just compute the total HPWL difference directly rather than trying to track both moves separately.
+
+I'm also reconsidering whether to include swaps at all, since they add complexity. Maybe I should focus on simpler moves like centroid shifts and density-aware placement instead.
+
+On the performance side, I'm noticing that computing density every iteration takes about 0.5ms, which could add up. I could optimize by computing it every 10 steps instead, and the incremental HPWL delta is already pretty fast at around 0.1ms per step.
+
+Actually, I think I can do better with an incremental density grid approach. Instead of recomputing the whole density map each time, I'll maintain a grid and just update the cells affected when a macro moves—subtract its area from the old position and add it to the new one. This would be much faster than recalculating from scratch.
+
+Setting up incremental density grid... Completing the density update function to handle grid cell transitions when objects move, then computing density as the mean of the top 10% of populated cells for a more representative metric.
+
+Now I'm assembling the full optimization loop: building the net index for connectivity, identifying movable blocks, and setting up a multi-phase approach that starts with centroid-based warm-starting across different alpha values to explore the solution space.
+
+Still writing optimization code... Building the density grid...
+
+Now I'm setting up the simulated annealing loop—initializing the best position and estimate value, then calculating the temperature schedule and available time budget. The algorithm will iterate while respecting the deadline, tracking elapsed time and cooling the temperature as it progresses through the search.
+
+Now I'm implementing the move generation strategy where I pick a random movable element and decide between two perturbation methods: either blending its position toward the net's centroid with some noise, or...
+
+Still writing placement logic... Implementing the Metropolis acceptance criterion to decide whether to keep the move based on the change in total cost, and if accepted, updating the position and best solution tracking, otherwise reverting the density grid changes.
+
+Now I'm realizing the centroid recalculation in each SA step could be a performance bottleneck—building the full coordinate array every iteration adds up quickly across thousands of steps. I should either precompute centroids upfront and refresh them periodically, or just dial back how often centroid moves happen to keep the runtime reasonable. Alternatively, I can precompute the centroid for each macro at the start and cache it. Then periodically refresh (say every 100 steps). The centroid changes slowly as other macros move, so this should be a good approximation.
+
+Actually, looking at the net_centroid_for_macro function - it does build_full_xy which copies n_macros + n_ports coordinates. For the largest IBM that's ~540 + some ports. The function then gathers all pins across affected nets, filters out the macro itself, and takes the mean. This is probably a few hundred microseconds. With ~50% of steps using it, and ~30000 steps in 30s... that's 15000 * 0.3ms = 4.5s. Manageable.
+
+But I can optimize by caching centroids and only recomputing when needed. Let me precompute all centroids at the start and then use them throughout, refreshing every N steps. For swaps between similarly-sized macros, computing the HPWL delta is tricky since they might share nets, so I'll just compute the full HPWL before and after - though at ~5ms that's expensive, so maybe I'll limit swaps to 5% of moves or skip them entirely for now and focus on getting the centroid and shift moves working well. I also need to normalize the temperature since HPWL values vary significantly across benchmarks. I'm settling on a simpler heuristic where T_init scales with the average HPWL per macro, keeping T_min much lower. Before finalizing the code, I need to address the warm-start efficiency—running multiple legalization passes on large benchmarks like ibm17/18 is too expensive, so I'll limit it to just one warm-start attempt instead of three.
