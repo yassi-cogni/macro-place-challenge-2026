@@ -1,0 +1,1032 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Macro Place — Experiment Dashboard</title>
+<style>
+/* {{UPLOT_CSS}} */
+</style>
+<style>
+  :root {
+    --bg: #0e1116;
+    --panel: #161b22;
+    --panel-2: #1c222b;
+    --border: #2a313c;
+    --text: #e6edf3;
+    --muted: #8b949e;
+    --accent: #58a6ff;
+    --good: #3fb950;
+    --bad: #f85149;
+    --warn: #d29922;
+    --best: #ffd33d;
+    --shinka: #c084fc;
+    --openevolve: #58a6ff;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0;
+    background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "SF Pro Display", system-ui, sans-serif;
+    font-size: 14px; line-height: 1.5;
+  }
+  header {
+    border-bottom: 1px solid var(--border);
+    padding: 16px 28px;
+    display: flex; align-items: center; justify-content: space-between;
+    background: var(--panel);
+    position: sticky; top: 0; z-index: 20;
+  }
+  header h1 { margin: 0; font-size: 17px; font-weight: 600; letter-spacing: -0.01em; }
+  header h1 .dot {
+    display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+    background: var(--good); margin-right: 8px; animation: pulse 2s infinite;
+  }
+  header h1 .dot.idle { background: var(--muted); animation: none; }
+  @keyframes pulse {
+    0%, 100% { opacity: 1; } 50% { opacity: 0.4; }
+  }
+  header .meta { display: flex; gap: 20px; font-size: 12.5px; color: var(--muted); align-items: center; }
+  header .meta b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+  header .meta .refresh-btn {
+    color: var(--accent); cursor: pointer;
+    background: transparent; border: 1px solid var(--border);
+    padding: 4px 10px; border-radius: 4px; font: inherit;
+  }
+  header .meta .refresh-btn:hover { border-color: var(--accent); }
+  .container { max-width: 1400px; margin: 0 auto; padding: 24px 28px 48px; }
+
+  .kpi-strip {
+    display: grid; grid-template-columns: repeat(5, 1fr);
+    gap: 12px; margin-bottom: 20px;
+  }
+  .kpi {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 8px; padding: 14px 16px;
+  }
+  .kpi .label {
+    font-size: 11px; text-transform: uppercase; color: var(--muted);
+    letter-spacing: 0.04em; margin-bottom: 6px;
+  }
+  .kpi .value {
+    font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums;
+    letter-spacing: -0.01em;
+  }
+  .kpi .sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+  .kpi.best { border-color: var(--best); }
+  .kpi.best .value { color: var(--best); }
+
+  .tabbar {
+    display: flex; flex-wrap: wrap; gap: 4px;
+    border-bottom: 1px solid var(--border);
+    margin: 8px 0 0 0; padding: 0;
+  }
+  .tab {
+    background: transparent; border: none;
+    border-bottom: 2px solid transparent;
+    color: var(--muted); font: inherit; padding: 10px 16px;
+    cursor: pointer; display: flex; align-items: center; gap: 8px;
+    margin-bottom: -1px; transition: color 80ms, border-color 80ms;
+  }
+  .tab:hover { color: var(--text); }
+  .tab.active { color: var(--text); border-bottom-color: var(--accent); }
+  .tab .repo-pill {
+    font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em;
+    padding: 1px 7px; border-radius: 999px;
+    border: 1px solid var(--border); color: var(--muted);
+    background: var(--panel-2); font-weight: 600;
+  }
+  .tab .repo-pill.shinka     { color: var(--shinka);     border-color: rgba(192, 132, 252, 0.4); }
+  .tab .repo-pill.openevolve { color: var(--openevolve); border-color: rgba(88, 166, 255, 0.4); }
+  .tab.compare-tab { font-weight: 600; }
+  .tab.compare-tab.active { border-bottom-color: var(--best); color: var(--best); }
+  .tab .star { color: var(--best); }
+  .tab .badge-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
+  .tab .badge-dot.running { background: var(--good); animation: pulse 2s infinite; }
+  .tab .badge-dot.empty   { background: var(--bad); }
+
+  .tab-empty { color: var(--muted); font-style: italic; padding: 10px 16px; }
+
+  .panel-wrap {
+    background: var(--panel); border: 1px solid var(--border);
+    border-top: none; border-radius: 0 0 8px 8px;
+    padding: 20px 24px;
+  }
+  .panel-empty {
+    text-align: center; color: var(--muted);
+    padding: 60px 20px; font-style: italic;
+  }
+  .panel-head {
+    display: flex; align-items: flex-end; justify-content: space-between;
+    margin-bottom: 18px; gap: 16px; flex-wrap: wrap;
+  }
+  .panel-title { display: flex; flex-direction: column; gap: 4px; }
+  .panel-title h2 {
+    margin: 0; font-size: 19px; font-weight: 600;
+    display: flex; align-items: center; gap: 10px;
+  }
+  .panel-title .crumbs {
+    color: var(--muted); font-size: 12.5px;
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  .badge {
+    display: inline-block; padding: 2px 9px; border-radius: 999px;
+    font-size: 11px; font-weight: 600; text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+  .badge.running { background: rgba(63, 185, 80, 0.14); color: var(--good); border: 1px solid rgba(63, 185, 80, 0.35); }
+  .badge.done    { background: rgba(139, 148, 158, 0.14); color: var(--muted); border: 1px solid var(--border); }
+  .badge.empty   { background: rgba(248, 81, 73, 0.10); color: var(--bad); border: 1px solid rgba(248, 81, 73, 0.30); }
+  .badge.shinka     { background: rgba(192, 132, 252, 0.10); color: var(--shinka);     border: 1px solid rgba(192, 132, 252, 0.30); }
+  .badge.openevolve { background: rgba(88, 166, 255, 0.10);  color: var(--openevolve); border: 1px solid rgba(88, 166, 255, 0.30); }
+
+  .panel-grid {
+    display: grid; grid-template-columns: 1fr 320px;
+    gap: 24px; align-items: start;
+  }
+  @media (max-width: 1000px) { .panel-grid { grid-template-columns: 1fr; } }
+
+  .plot-host {
+    background: transparent; border-radius: 6px;
+    min-height: 480px;
+    width: 100%;
+    min-width: 0; /* let it shrink inside grid */
+    overflow: hidden;
+  }
+  .plot-host > .uplot { width: 100% !important; }
+  .plot-host canvas { display: block; }
+
+  /* Side panel: 3 big stat cards + leaderboard ladder */
+  .side-panel { display: flex; flex-direction: column; gap: 12px; }
+  .big-stat {
+    background: var(--panel-2); border: 1px solid var(--border);
+    border-radius: 6px; padding: 14px 16px;
+  }
+  .big-stat .label {
+    font-size: 11px; text-transform: uppercase; color: var(--muted);
+    letter-spacing: 0.04em; margin-bottom: 4px;
+  }
+  .big-stat .value {
+    font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums;
+    letter-spacing: -0.01em; line-height: 1.1;
+  }
+  .big-stat .value.good { color: var(--good); }
+  .big-stat .value.bad  { color: var(--bad); }
+  .big-stat .sub { font-size: 11.5px; color: var(--muted); margin-top: 4px; }
+
+  .cmp-block {
+    background: var(--panel-2); border: 1px solid var(--border);
+    border-radius: 6px; padding: 12px 14px;
+  }
+  .cmp-title {
+    font-size: 11px; text-transform: uppercase; color: var(--muted);
+    letter-spacing: 0.04em; margin-bottom: 8px;
+  }
+  .cmp-row {
+    display: grid; grid-template-columns: 28px 1fr auto auto;
+    align-items: center; gap: 8px;
+    padding: 5px 0;
+    border-bottom: 1px solid rgba(42,49,60,0.6);
+    font-size: 12px;
+  }
+  .cmp-row:last-child { border-bottom: none; }
+  .cmp-rank { color: var(--muted); font-weight: 600; font-size: 11px; }
+  .cmp-team {
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    color: var(--text);
+  }
+  .cmp-target {
+    color: var(--muted); font-variant-numeric: tabular-nums; font-size: 11.5px;
+  }
+  .cmp-delta {
+    font-variant-numeric: tabular-nums; font-weight: 600;
+    min-width: 64px; text-align: right;
+  }
+  .cmp-delta.good { color: var(--good); }
+  .cmp-delta.bad  { color: var(--bad); }
+
+  /* Static legend strip above plot */
+  .plot-legend {
+    display: flex; flex-wrap: wrap; gap: 14px;
+    margin-bottom: 10px; padding: 6px 0;
+    font-size: 11.5px; color: var(--muted);
+  }
+  .plot-legend .lg-item {
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+  .plot-legend .lg-swatch {
+    display: inline-block; width: 18px; height: 3px; border-radius: 1px;
+  }
+  .plot-legend .lg-swatch.dot {
+    width: 8px; height: 8px; border-radius: 50%;
+  }
+  .plot-legend .lg-swatch.x {
+    width: 12px; height: 12px; border-radius: 0;
+    background: transparent !important;
+    position: relative;
+  }
+  .plot-legend .lg-swatch.x::before,
+  .plot-legend .lg-swatch.x::after {
+    content: ""; position: absolute; top: 50%; left: 0; right: 0;
+    height: 2px; background: var(--bad);
+  }
+  .plot-legend .lg-swatch.x::before { transform: rotate(45deg); }
+  .plot-legend .lg-swatch.x::after  { transform: rotate(-45deg); }
+  .plot-legend .lg-swatch.dashed {
+    background: linear-gradient(to right,
+      rgba(139,148,158,0.7) 0 5px, transparent 5px 9px,
+      rgba(139,148,158,0.7) 9px 14px, transparent 14px 18px);
+  }
+
+  /* uPlot dark theme overrides */
+  .uplot, .u-wrap { background: transparent; color: var(--text); }
+  .u-axis { color: var(--muted); }
+  .u-legend {
+    background: rgba(22,27,34,0.85);
+    border: 1px solid var(--border);
+    border-radius: 6px; padding: 6px 10px;
+    color: var(--text); font-size: 12px;
+  }
+  .u-legend .u-marker { vertical-align: middle; }
+  .u-legend th { padding-right: 6px; }
+  .u-legend tr { transition: opacity 100ms; }
+  .u-legend tr.u-off { opacity: 0.35; }
+  .u-cursor-pt { box-shadow: 0 0 0 2px rgba(0,0,0,0.5); }
+
+  /* Tab sparkline */
+  .tab-spark {
+    margin-left: 4px; opacity: 0.6;
+    pointer-events: none; flex-shrink: 0;
+  }
+
+  footer {
+    margin-top: 32px; padding-top: 16px;
+    border-top: 1px solid var(--border);
+    color: var(--muted); font-size: 12px;
+    display: flex; justify-content: space-between;
+    flex-wrap: wrap; gap: 12px;
+  }
+  footer code {
+    background: var(--panel); padding: 2px 6px;
+    border-radius: 3px; border: 1px solid var(--border);
+    font-size: 11.5px;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1><span class="dot" id="status-dot"></span>Macro Place Challenge — Live Dashboard</h1>
+  <div class="meta">
+    <span><b id="meta-n-exp">—</b> experiments</span>
+    <span><b id="meta-n-running">—</b> running</span>
+    <span>Last refresh: <b id="meta-last">—</b></span>
+    <button class="refresh-btn" id="refresh-btn">↻ Refresh</button>
+  </div>
+</header>
+
+<div class="container">
+  <div class="kpi-strip">
+    <div class="kpi best">
+      <div class="label">Best avg_proxy</div>
+      <div class="value" id="kpi-best">—</div>
+      <div class="sub" id="kpi-best-sub">no data</div>
+    </div>
+    <div class="kpi">
+      <div class="label">vs #1 leader</div>
+      <div class="value" id="kpi-vs-rank1">—</div>
+      <div class="sub" id="kpi-vs-rank1-sub">target: —</div>
+    </div>
+    <div class="kpi">
+      <div class="label">vs #3 leader</div>
+      <div class="value" id="kpi-vs-rank3">—</div>
+      <div class="sub" id="kpi-vs-rank3-sub">target: —</div>
+    </div>
+    <div class="kpi">
+      <div class="label">Total spent</div>
+      <div class="value" id="kpi-cost">—</div>
+      <div class="sub" id="kpi-cost-sub">all runs</div>
+    </div>
+    <div class="kpi">
+      <div class="label">Total programs</div>
+      <div class="value" id="kpi-progs">—</div>
+      <div class="sub" id="kpi-progs-sub">valid · failed</div>
+    </div>
+  </div>
+
+  <div class="tabbar" id="tabbar">
+    <div class="tab-empty">Loading experiments…</div>
+  </div>
+  <div class="panel-wrap" id="panel">
+    <div class="panel-empty">Fetching data from /api/experiments…</div>
+  </div>
+
+  <footer>
+    <span>Auto-refresh every 60s · scanning <code id="footer-roots">…</code></span>
+    <span id="footer-host"></span>
+  </footer>
+</div>
+
+<script>
+// {{UPLOT_JS}}
+</script>
+
+<script>
+const REFRESH_MS = 60000;
+
+// Color palette for the per-experiment overlay in the Compare tab.
+const COMPARE_COLORS = [
+  "#58a6ff", "#3fb950", "#d29922", "#c084fc",
+  "#f85149", "#79c0ff", "#56d364", "#e3b341",
+];
+
+// Live leaderboard — fetched from /api/leaderboard which proxies the GitHub README.
+// Top 3 entries are drawn on plots; the full list is used for the side panel.
+let leaderboardData = { entries: [], fetched_at: 0, source: "loading" };
+
+function leaderboardTop3() {
+  return leaderboardData.entries.slice(0, 3).map(r => ({
+    label: r.team.replace(/^"|"$/g, ""),  // strip outer quotes
+    value: r.value,
+    rank: r.rank,
+  }));
+}
+
+async function fetchLeaderboard() {
+  try {
+    const r = await fetch("/api/leaderboard", { cache: "no-store" });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    leaderboardData = await r.json();
+  } catch (e) {
+    console.warn("leaderboard fetch failed:", e);
+  }
+}
+
+const fmt = {
+  num: (v) => (v == null ? "—" : Number(v).toLocaleString()),
+  proxy: (v) => (v == null ? "—" : Number(v).toFixed(4)),
+  delta: (v) => (v == null ? "—" : (v > 0 ? "+" : "") + Number(v).toFixed(4)),
+  wall: (s) => {
+    if (s == null || s === 0) return "—";
+    if (s < 60) return s.toFixed(1) + "s";
+    if (s < 3600) return Math.floor(s / 60) + "m " + Math.floor(s % 60) + "s";
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    return h + "h " + m + "m";
+  },
+  date: (ts) => {
+    if (!ts) return "";
+    const d = new Date(ts * 1000);
+    const pad = (n) => String(n).padStart(2, "0");
+    return d.getFullYear() + "-" + pad(d.getMonth()+1) + "-" + pad(d.getDate())
+      + " " + pad(d.getHours()) + ":" + pad(d.getMinutes());
+  },
+};
+
+const COMPARE_TAB_ID = "__compare__";
+let lastAggregate = null;
+let activeTabId = null;
+let lastRefreshTs = 0;
+let currentPlot = null;        // active uPlot instance (so we can destroy it on tab switch)
+const seriesCache = new Map(); // tab_id -> series JSON (so Compare doesn't refetch)
+
+function classFramework(fw) { return fw === "shinka" ? "shinka" : "openevolve"; }
+
+// ─── uPlot helpers ─────────────────────────────────────────────────────
+
+const UPLOT_DARK_AXIS = {
+  stroke: "#8b949e",
+  ticks: { stroke: "rgba(138,148,158,0.25)", size: 6 },
+  grid:  { stroke: "rgba(138,148,158,0.15)", width: 1 },
+  font: "12px system-ui",
+};
+
+function destroyCurrentPlot() {
+  if (currentPlot) {
+    try { currentPlot.destroy(); } catch (e) {}
+    currentPlot = null;
+  }
+}
+
+// Aligned-data shape: every series shares one x array. Missing y → null.
+// We sort and dedupe x values.
+function buildAligned(seriesList) {
+  const xs = new Set();
+  for (const s of seriesList) for (const x of s.x) xs.add(x);
+  const x = [...xs].sort((a, b) => a - b);
+  const xIdx = new Map(x.map((v, i) => [v, i]));
+  const ys = seriesList.map(s => {
+    const arr = new Array(x.length).fill(null);
+    for (let i = 0; i < s.x.length; i++) {
+      const ix = xIdx.get(s.x[i]);
+      if (ix != null) arr[ix] = s.y[i];
+    }
+    return arr;
+  });
+  return [x, ...ys];
+}
+
+// Step-line builder for "running best" — value persists between samples.
+function stepify(xs, ys) {
+  const out_x = [];
+  const out_y = [];
+  for (let i = 0; i < xs.length; i++) {
+    if (i > 0) { out_x.push(xs[i]); out_y.push(ys[i - 1]); }
+    out_x.push(xs[i]); out_y.push(ys[i]);
+  }
+  return { x: out_x, y: out_y };
+}
+
+// ─── Per-experiment plot (single run) ────────────────────────────────
+
+// Empty-paths factory — series renders as points only, no connecting line.
+const POINTS_ONLY = () => null;
+
+// Wait until the host has non-zero width (layout completed).
+function nextFrame() {
+  return new Promise(resolve => requestAnimationFrame(() => resolve()));
+}
+async function waitForLayout(host, attempts = 30) {
+  for (let i = 0; i < attempts; i++) {
+    if (host.clientWidth > 0) return host.clientWidth;
+    await nextFrame();
+  }
+  // Fall back to parent width or a sane default — never let uPlot get 0.
+  const parentW = host.parentElement?.clientWidth || 0;
+  return Math.max(host.clientWidth || 0, parentW, 600);
+}
+
+async function drawExperimentPlot(host, e, series) {
+  destroyCurrentPlot();
+  if (host._ro) { try { host._ro.disconnect(); } catch (_) {} host._ro = null; }
+
+  if (!series.valid.iters.length && !series.invalid.iters.length && !series.failed.iters.length) {
+    host.innerHTML = `<div class="panel-empty">No programs evaluated yet</div>`;
+    return;
+  }
+  host.innerHTML = "";
+  const width = await waitForLayout(host);
+
+  // Y range: tighten around DATA only (not leaderboard) so progress is visible.
+  const dataY = [...series.valid.scores, ...series.invalid.scores]
+    .filter(v => Number.isFinite(v));
+  let ymin = 0, ymax = 1;
+  if (dataY.length) {
+    ymin = Math.max(0, Math.min(...dataY) * 0.95);
+    ymax = Math.max(...dataY) * 1.05;
+    if (ymax <= ymin) ymax = ymin + 1;
+  }
+  // Pin failed-marker row just above the visible ymax (still inside plot).
+  const failY = ymax - (ymax - ymin) * 0.04;
+
+  const rb = { x: series.running_best.iters, y: series.running_best.scores };
+
+  const inputSeries = [
+    { x: series.valid.iters,   y: series.valid.scores   },
+    { x: series.failed.iters,  y: series.failed.iters.map(_ => failY) },
+    { x: rb.x,                 y: rb.y                  },
+  ];
+
+  const allXSet = new Set();
+  for (const s of inputSeries) for (const x of s.x) allXSet.add(x);
+  const allX = [...allXSet];
+  let xmin = 0, xmax = 1;
+  if (allX.length) {
+    xmin = Math.min(...allX);
+    xmax = Math.max(...allX);
+    if (xmax <= xmin) xmax = xmin + 1;
+  }
+
+  // Leaderboard refs: only top-3 from live leaderboard, only those visible.
+  const top3 = series.is_proxy_cost ? leaderboardTop3() : [];
+  const lbVisible = top3.filter(r => r.value >= ymin && r.value <= ymax);
+  const lbSeries = lbVisible.map(ref => ({
+    x: [xmin, xmax],
+    y: [ref.value, ref.value],
+    label: `#${ref.rank} ${ref.label}`,
+    value: ref.value,
+    rank: ref.rank,
+  }));
+
+  const aligned = buildAligned([...inputSeries, ...lbSeries]);
+
+  const seriesOpts = [
+    {}, // x axis
+    {
+      stroke: "rgba(88,166,255,0.45)",
+      paths: POINTS_ONLY,
+      points: { show: true, size: 5, fill: "rgba(88,166,255,0.55)",
+                stroke: "rgba(88,166,255,0.85)", width: 1 },
+    },
+    {
+      stroke: "rgba(248,81,73,0.6)",
+      paths: POINTS_ONLY,
+      points: { show: true, size: 6, fill: "rgba(248,81,73,0.5)",
+                stroke: "rgba(248,81,73,0.9)", width: 1 },
+    },
+    {
+      stroke: "#79c0ff",
+      width: 3,
+      paths: uPlot.paths.spline(),
+      points: { show: false },
+    },
+    ...lbSeries.map(_ => ({
+      stroke: "rgba(139,148,158,0.55)",
+      width: 1,
+      dash: [4, 4],
+      points: { show: false },
+    })),
+  ];
+
+  // Static legend strip above the canvas.
+  const lbLegend = lbVisible
+    .map(r => `<span class="lg-item"><span class="lg-swatch dashed"></span>#${r.rank} ${r.label} <span style="color:var(--muted);font-variant-numeric:tabular-nums">${r.value.toFixed(4)}</span></span>`)
+    .join("");
+  const legendStrip = document.createElement("div");
+  legendStrip.className = "plot-legend";
+  legendStrip.innerHTML = `
+    <span class="lg-item"><span class="lg-swatch dot" style="background:rgba(88,166,255,0.7)"></span>valid (${series.valid.iters.length})</span>
+    <span class="lg-item"><span class="lg-swatch x"></span>failed (${series.failed.iters.length})</span>
+    <span class="lg-item"><span class="lg-swatch" style="background:#79c0ff"></span>running best</span>
+    ${lbLegend}
+  `;
+  host.appendChild(legendStrip);
+
+  // Canvas container — uPlot needs its own div; can't paint into the host
+  // directly because the legend strip is also there.
+  const canvasHost = document.createElement("div");
+  canvasHost.style.width = "100%";
+  host.appendChild(canvasHost);
+
+  const opts = {
+    width: width,
+    height: 440,
+    cursor: { drag: { x: true, y: false } },
+    scales: {
+      x: { time: false },
+      y: { range: [ymin, ymax] },
+    },
+    axes: [
+      { ...UPLOT_DARK_AXIS, label: "iteration", labelSize: 22 },
+      { ...UPLOT_DARK_AXIS,
+        label: series.is_proxy_cost ? "avg_proxy   (lower is better)" : "score",
+        labelSize: 22,
+        size: 60,
+        values: (u, vals) => vals.map(v => v.toFixed(3)),
+      },
+    ],
+    series: seriesOpts,
+    legend: { show: false },
+  };
+
+  try {
+    currentPlot = new uPlot(opts, aligned, canvasHost);
+    console.log(`[plot] experiment ${e.name}: built at ${width}px wide, host now ${host.clientWidth}px`);
+    requestAnimationFrame(() => {
+      if (currentPlot && host.clientWidth && host.clientWidth !== width) {
+        currentPlot.setSize({ width: host.clientWidth, height: 440 });
+      }
+    });
+  } catch (err) {
+    console.error("uPlot construction failed:", err);
+    host.innerHTML = `<div class="panel-empty" style="color:var(--bad)">Plot error: ${err.message}</div>`;
+    return;
+  }
+
+  if (window.ResizeObserver) {
+    const ro = new ResizeObserver(() => {
+      if (currentPlot && host.clientWidth) {
+        currentPlot.setSize({ width: host.clientWidth, height: 440 });
+      }
+    });
+    ro.observe(host);
+    host._ro = ro;
+  }
+}
+
+// ─── Compare plot (running-best across all experiments) ────────────────
+
+async function drawComparePlot(host, experiments, allSeries) {
+  destroyCurrentPlot();
+  if (host._ro) { try { host._ro.disconnect(); } catch (_) {} host._ro = null; }
+  host.innerHTML = "";
+  const width = await waitForLayout(host);
+
+  // Pull running-best curves out of cached series; carry the experiment ref so
+  // we can identify the leader.
+  const lines = experiments
+    .map(e => {
+      const s = allSeries.get(e.tab_id);
+      if (!s || !s.running_best.iters.length) return null;
+      const finalBest = s.running_best.scores[s.running_best.scores.length - 1];
+      return {
+        e,
+        finalBest,
+        x: s.running_best.iters,
+        y: s.running_best.scores,
+      };
+    })
+    .filter(Boolean);
+
+  if (!lines.length) {
+    host.innerHTML = `<div class="panel-empty">No experiments with valid programs yet</div>`;
+    return;
+  }
+
+  // Sort by final best so the leader is on top of the legend.
+  lines.sort((a, b) => a.finalBest - b.finalBest);
+  const leaderId = lines[0].e.tab_id;
+  // Stable color per line based on sorted order (leader gets first/brightest).
+  lines.forEach((l, i) => {
+    l.label = `${l.e.repo}/${l.e.name}`;
+    l.isLeader = l.e.tab_id === leaderId;
+    l.color = l.isLeader ? "#79c0ff" : COMPARE_COLORS[(i % COMPARE_COLORS.length) + 1] || "#8b949e";
+  });
+
+  const top3 = leaderboardTop3();
+  const allY = [
+    ...lines.flatMap(l => l.y.filter(v => Number.isFinite(v))),
+    ...top3.map(r => r.value),
+  ];
+  let ymin = Math.max(0, Math.min(...allY) * 0.95);
+  let ymax = Math.max(...allY) * 1.05;
+  if (ymax <= ymin) ymax = ymin + 1;
+
+  const allXSet = new Set();
+  for (const l of lines) for (const x of l.x) allXSet.add(x);
+  const allX = [...allXSet];
+  let xmin = 0, xmax = 1;
+  if (allX.length) {
+    xmin = Math.min(...allX);
+    xmax = Math.max(...allX);
+    if (xmax <= xmin) xmax = xmin + 1;
+  }
+  const lbLines = top3.map(ref => ({
+    x: [xmin, xmax], y: [ref.value, ref.value],
+    label: `#${ref.rank} ${ref.label}`, value: ref.value, rank: ref.rank,
+  }));
+
+  const aligned = buildAligned([...lines, ...lbLines]);
+
+  const seriesOpts = [
+    {},
+    ...lines.map(l => ({
+      stroke: l.isLeader ? l.color : l.color + "55",
+      width: l.isLeader ? 3 : 1.5,
+      paths: uPlot.paths.spline(),
+      points: { show: l.isLeader, size: 4, fill: l.color, stroke: "#0e1116", width: 1 },
+    })),
+    ...lbLines.map(_ => ({
+      stroke: "rgba(139,148,158,0.55)",
+      width: 1, dash: [4, 4],
+      points: { show: false },
+    })),
+  ];
+
+  // Static legend strip with one row per experiment line + leaderboard refs.
+  const expItems = lines.map(l => `
+    <span class="lg-item" style="${l.isLeader ? '' : 'opacity:0.55'}">
+      <span class="lg-swatch" style="background:${l.color}"></span>
+      ${l.isLeader ? "★ " : ""}${l.label}
+      <span style="color:var(--muted);font-variant-numeric:tabular-nums">${l.finalBest.toFixed(4)}</span>
+    </span>
+  `).join("");
+  const lbItems = top3.map(r => `
+    <span class="lg-item">
+      <span class="lg-swatch dashed"></span>#${r.rank} ${r.label}
+      <span style="color:var(--muted);font-variant-numeric:tabular-nums">${r.value.toFixed(4)}</span>
+    </span>
+  `).join("");
+  const legendStrip = document.createElement("div");
+  legendStrip.className = "plot-legend";
+  legendStrip.innerHTML = expItems + lbItems;
+  host.appendChild(legendStrip);
+
+  const canvasHost = document.createElement("div");
+  canvasHost.style.width = "100%";
+  host.appendChild(canvasHost);
+
+  const opts = {
+    width: width,
+    height: 500,
+    cursor: { drag: { x: true, y: false } },
+    scales: { x: { time: false }, y: { range: [ymin, ymax] } },
+    axes: [
+      { ...UPLOT_DARK_AXIS, label: "iteration", labelSize: 22 },
+      { ...UPLOT_DARK_AXIS,
+        label: "avg_proxy   (lower is better)", labelSize: 22, size: 60,
+        values: (u, vals) => vals.map(v => v.toFixed(3)),
+      },
+    ],
+    series: seriesOpts,
+    legend: { show: false },
+  };
+
+  try {
+    currentPlot = new uPlot(opts, aligned, canvasHost);
+    console.log(`[plot] compare: built at ${width}px wide, host now ${host.clientWidth}px`);
+    requestAnimationFrame(() => {
+      if (currentPlot && host.clientWidth && host.clientWidth !== width) {
+        currentPlot.setSize({ width: host.clientWidth, height: 500 });
+      }
+    });
+  } catch (err) {
+    console.error("uPlot Compare construction failed:", err);
+    host.innerHTML = `<div class="panel-empty" style="color:var(--bad)">Plot error: ${err.message}</div>`;
+    return;
+  }
+
+  if (window.ResizeObserver) {
+    const ro = new ResizeObserver(() => {
+      if (currentPlot && host.clientWidth) {
+        currentPlot.setSize({ width: host.clientWidth, height: 500 });
+      }
+    });
+    ro.observe(host);
+    host._ro = ro;
+  }
+}
+
+// ─── Tab bar + panel rendering ────────────────────────────────────────
+
+function renderTabs(d) {
+  const bar = document.getElementById("tabbar");
+  if (!d.experiments.length) {
+    bar.innerHTML = `<div class="tab-empty">No experiments under any scanned root</div>`;
+    return;
+  }
+  const sorted = [...d.experiments].sort((a, b) => {
+    const aBest = (a.tab_id === d.best_tab_id) ? -1 : 0;
+    const bBest = (b.tab_id === d.best_tab_id) ? -1 : 0;
+    if (aBest !== bBest) return aBest - bBest;
+    if (a.repo !== b.repo) return a.repo.localeCompare(b.repo);
+    return a.name.localeCompare(b.name);
+  });
+
+  const ids = [COMPARE_TAB_ID, ...sorted.map(e => e.tab_id)];
+  if (!activeTabId || !ids.includes(activeTabId)) {
+    activeTabId = COMPARE_TAB_ID;
+  }
+
+  const compareTab = `
+    <button class="tab compare-tab ${activeTabId === COMPARE_TAB_ID ? 'active' : ''}" data-tab-id="${COMPARE_TAB_ID}">
+      <span>⌗ Compare</span>
+    </button>
+  `;
+
+  bar.innerHTML = compareTab + sorted.map(e => {
+    const isActive = e.tab_id === activeTabId;
+    const isBest = e.tab_id === d.best_tab_id;
+    return `
+      <button class="tab ${isActive ? 'active' : ''}" data-tab-id="${e.tab_id}">
+        <span class="repo-pill ${classFramework(e.framework)}">${e.repo}</span>
+        ${isBest ? '<span class="star">★</span>' : ''}
+        <span>${e.name}</span>
+        <span class="badge-dot ${e.status}"></span>
+      </button>
+    `;
+  }).join("");
+  bar.querySelectorAll(".tab").forEach(btn => {
+    btn.addEventListener("click", () => {
+      activeTabId = btn.dataset.tabId;
+      renderTabs(lastAggregate);
+      renderActivePanel();
+    });
+  });
+}
+
+function renderHeader(d) {
+  document.getElementById("meta-n-exp").textContent = d.n_experiments;
+  document.getElementById("meta-n-running").textContent = d.n_running;
+  document.getElementById("meta-last").textContent = "just now";
+  document.getElementById("status-dot").classList.toggle("idle", d.n_running === 0);
+  document.getElementById("footer-roots").textContent =
+    d.roots.map(r => `${r.repo}: ${r.path}`).join(" · ");
+}
+
+function setRankKPI(elId, subId, bestProxy, rank) {
+  const valEl = document.getElementById(elId);
+  const subEl = document.getElementById(subId);
+  const top = leaderboardTop3();
+  const target = top[rank - 1];
+  if (!target) {
+    valEl.textContent = "—";
+    valEl.style.color = "";
+    if (subEl) subEl.textContent = "leaderboard loading…";
+    return;
+  }
+  if (bestProxy == null) {
+    valEl.textContent = "—";
+    valEl.style.color = "";
+    if (subEl) subEl.textContent = `target: ${target.value.toFixed(4)}`;
+    return;
+  }
+  const delta = bestProxy - target.value;
+  valEl.textContent = (delta > 0 ? "+" : "") + delta.toFixed(4);
+  valEl.style.color = delta < 0 ? "var(--good)" : "var(--bad)";
+  if (subEl) {
+    subEl.textContent = delta < 0
+      ? `we beat ${target.label}`
+      : `${target.label} ahead`;
+  }
+}
+
+function fmtCost(usd) {
+  if (usd == null) return "—";
+  if (usd === 0) return "$0.00";
+  if (usd < 0.01) return "<$0.01";
+  if (usd < 100) return "$" + usd.toFixed(2);
+  return "$" + usd.toFixed(0);
+}
+
+function renderKPIs(d) {
+  document.getElementById("kpi-best").textContent = fmt.proxy(d.best_proxy);
+  document.getElementById("kpi-best-sub").textContent =
+    d.best_tab_id ? d.best_tab_id : "no data yet";
+  setRankKPI("kpi-vs-rank1", "kpi-vs-rank1-sub", d.best_proxy, 1);
+  setRankKPI("kpi-vs-rank3", "kpi-vs-rank3-sub", d.best_proxy, 3);
+
+  // Sum cost across experiments that report it (shinka does, openevolve doesn't).
+  const tracked = d.experiments.filter(e => e.cost_tracked);
+  const totalCost = tracked.reduce((s, e) => s + (e.total_cost_usd || 0), 0);
+  document.getElementById("kpi-cost").textContent = fmtCost(totalCost);
+  document.getElementById("kpi-cost-sub").textContent =
+    tracked.length === d.experiments.length
+      ? "all runs"
+      : `${tracked.length}/${d.experiments.length} runs tracked`;
+
+  document.getElementById("kpi-progs").textContent = fmt.num(d.total_programs);
+  document.getElementById("kpi-progs-sub").textContent =
+    `${d.total_valid} valid · ${d.total_failed} failed`;
+}
+
+async function fetchSeries(repo, name) {
+  const tab_id = `${repo}/${name}`;
+  const r = await fetch(`/api/series/${encodeURIComponent(repo)}/${encodeURIComponent(name)}`,
+                        { cache: "no-store" });
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  const s = await r.json();
+  seriesCache.set(tab_id, s);
+  return s;
+}
+
+async function renderActivePanel() {
+  const panel = document.getElementById("panel");
+  if (!lastAggregate) {
+    panel.innerHTML = `<div class="panel-empty">Loading…</div>`;
+    return;
+  }
+
+  if (activeTabId === COMPARE_TAB_ID) {
+    panel.innerHTML = `
+      <div class="panel-head">
+        <div class="panel-title">
+          <h2>⌗ Compare — running-best across all experiments</h2>
+          <div class="crumbs">overlay of best-so-far curves · drag to zoom · click legend to toggle</div>
+        </div>
+      </div>
+      <div class="plot-host" id="plot-host"></div>
+    `;
+    const host = document.getElementById("plot-host");
+    if (typeof uPlot === "undefined") {
+      host.innerHTML = `<div class="panel-empty" style="color:var(--bad)">uPlot did not load. Reload the page.</div>`;
+      return;
+    }
+    // Need series for every experiment. Fetch in parallel, reuse cache when fresh.
+    const exps = lastAggregate.experiments;
+    await Promise.all(exps.map(e => {
+      if (seriesCache.has(e.tab_id)) return Promise.resolve();
+      return fetchSeries(e.repo, e.name).catch(() => {});
+    }));
+    await drawComparePlot(host, exps, seriesCache);
+    return;
+  }
+
+  const e = lastAggregate.experiments.find(x => x.tab_id === activeTabId);
+  if (!e) {
+    panel.innerHTML = `<div class="panel-empty">Experiment not found</div>`;
+    return;
+  }
+
+  const isBest = activeTabId === lastAggregate.best_tab_id;
+  const star = isBest ? '<span style="color:var(--best)">★</span>' : "";
+  const startedLine = e.started_ts
+    ? `started ${fmt.date(e.started_ts)} · ${e.n_total} programs`
+    : `${e.n_total} programs`;
+  const bp = e.best_proxy;
+  const top3 = leaderboardTop3();
+
+  // Leaderboard comparison strip: one row per top-3 entry showing the delta.
+  const cmpRows = (e.is_proxy_cost && bp != null && top3.length)
+    ? top3.map(t => {
+        const d = bp - t.value;
+        const cls = d < 0 ? "good" : "bad";
+        const sign = d > 0 ? "+" : "";
+        return `<div class="cmp-row">
+          <span class="cmp-rank">#${t.rank}</span>
+          <span class="cmp-team" title="${t.label}">${t.label}</span>
+          <span class="cmp-target">${t.value.toFixed(4)}</span>
+          <span class="cmp-delta ${cls}">${sign}${d.toFixed(4)}</span>
+        </div>`;
+      }).join("")
+    : '<div class="cmp-row" style="color:var(--muted);font-style:italic">no comparable score yet</div>';
+
+  // Cost line — only shown if framework tracks cost (Shinka does, OpenEvolve doesn't).
+  const costLine = e.cost_tracked
+    ? fmtCost(e.total_cost_usd || 0)
+    : '<span style="font-size:14px;color:var(--muted)">not tracked</span>';
+
+  panel.innerHTML = `
+    <div class="panel-head">
+      <div class="panel-title">
+        <h2>
+          ${star}${e.name}
+          <span class="badge ${classFramework(e.framework)}">${e.framework}</span>
+          <span class="badge ${e.status}">${e.status}</span>
+        </h2>
+        <div class="crumbs">${e.repo} / ${e.name} · ${startedLine}</div>
+      </div>
+    </div>
+    <div class="panel-grid">
+      <div class="plot-host" id="plot-host"><div class="panel-empty">Loading plot…</div></div>
+      <div class="side-panel">
+        <div class="big-stat">
+          <div class="label">Best performance</div>
+          <div class="value ${bp != null ? 'good' : ''}">${fmt.proxy(bp)}</div>
+          <div class="sub">at iter ${e.best_iter ?? "—"} / ${e.max_iter}</div>
+        </div>
+        <div class="big-stat">
+          <div class="label">API cost</div>
+          <div class="value">${costLine}</div>
+          <div class="sub">${e.framework === "shinka" ? "summed across programs" : "openevolve doesn't log cost"}</div>
+        </div>
+        <div class="big-stat">
+          <div class="label">Programs</div>
+          <div class="value" style="font-size:18px">
+            <span style="color:var(--good)">${e.n_valid}</span> /
+            <span style="color:var(--warn)">${e.n_invalid}</span> /
+            <span style="color:var(--bad)">${e.n_failed}</span>
+          </div>
+          <div class="sub">valid · invalid · failed</div>
+        </div>
+        <div class="cmp-block">
+          <div class="cmp-title">Leaderboard ladder</div>
+          ${cmpRows}
+        </div>
+      </div>
+    </div>
+  `;
+
+  const host = document.getElementById("plot-host");
+  if (typeof uPlot === "undefined") {
+    host.innerHTML = `<div class="panel-empty" style="color:var(--bad)">uPlot did not load. Reload the page.</div>`;
+    return;
+  }
+  let series;
+  try {
+    series = await fetchSeries(e.repo, e.name);
+  } catch (err) {
+    host.innerHTML = `<div class="panel-empty">Failed to load series: ${err}</div>`;
+    return;
+  }
+  await drawExperimentPlot(host, e, series);
+}
+
+async function refresh() {
+  try {
+    // Fetch leaderboard + experiments in parallel.
+    const [_, r] = await Promise.all([
+      fetchLeaderboard(),
+      fetch("/api/experiments", { cache: "no-store" }),
+    ]);
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    lastAggregate = await r.json();
+    lastRefreshTs = Date.now();
+    seriesCache.clear();
+    renderHeader(lastAggregate);
+    renderKPIs(lastAggregate);
+    renderTabs(lastAggregate);
+    await renderActivePanel();
+  } catch (e) {
+    console.error(e);
+    document.getElementById("meta-last").textContent = "fetch failed";
+  }
+}
+
+document.getElementById("refresh-btn").addEventListener("click", refresh);
+document.getElementById("footer-host").textContent =
+  `Hosted at ${location.protocol}//${location.host}/`;
+
+refresh();
+setInterval(refresh, REFRESH_MS);
+
+setInterval(() => {
+  const el = document.getElementById("meta-last");
+  if (!lastRefreshTs) return;
+  const s = Math.round((Date.now() - lastRefreshTs) / 1000);
+  if (s < 1) el.textContent = "just now";
+  else if (s < 60) el.textContent = s + "s ago";
+  else el.textContent = Math.floor(s / 60) + "m ago";
+}, 1000);
+</script>
+</body>
+</html>
