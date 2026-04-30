@@ -1,0 +1,346 @@
+# mononoke_v5 — same model + diversity setup as v4, but with two structural
+# fixes to the search loop. See README.md in this dir for the full diff.
+# Seed: unchanged from v4 (v1's iter-98 winner, avg_proxy = 1.5011 on all 17).
+#
+# Differences vs v4:
+#   1. Cascade is DISABLED. Every candidate is evaluated on all 17 IBM
+#      benchmarks, and combined_score = -avg_proxy_over_all_17. v4 had a
+#      3-stage cascade (ibm01 → 4 IBMs → 17 IBMs) where most candidates'
+#      fitness was decided on stage 1 or 2. That gave the LLM/MAP-Elites a
+#      misleading signal: an "ibm01 specialist" looked just as good as a
+#      generalist. v5 forces every fitness number to mean the same thing —
+#      avg over all 17.
+#   2. Stronger artifact feedback to the LLM: per-benchmark trajectory
+#      across iterations, surrogate-vs-truth tracking, and explicit
+#      operating constraints surfaced in the system prompt. (See
+#      evaluator.py changes for details.)
+# Tradeoff vs v4: per-candidate wall time goes up (was ~5s for stage1 /
+# ~30s for stage2 / ~60-2400s for stage3 — now always the all-17 path).
+# We compensate by lowering parallel_evaluations to 2 so the host doesn't
+# get overloaded and timeouts don't dominate.
+
+max_iterations: 5000       # let it run for many hours; user stops manually
+checkpoint_interval: 10    # plot.py refreshes from disk; 10 keeps progress fresh.
+
+llm:
+  # Mixed Qwen + Opus ensemble. OpenEvolve samples one model per iteration
+  # weighted by these weights — over many iterations ~85% are Qwen (free,
+  # local) and ~15% are Opus (paid, structural-jump capability).
+  # Each LLMModelConfig entry has its OWN api_base/api_key so we don't need
+  # a router.
+  models:
+    - name: "claude-opus-4-6"
+      weight: 0.85
+      api_base: "https://api.anthropic.com/v1"
+      api_key: "${ANTHROPIC_API_KEY}"   # set via repo-root .env (sourced by run.sh)
+      # Routed to AnthropicLLM (native /v1/messages) automatically because
+      # the model name starts with "claude-". Thinking is requested with
+      # effort="high" which the client maps to budget_tokens=32768. The
+      # native API returns a `thinking` content block which is captured and
+      # written to $OPENEVOLVE_THINKING_DIR. Anthropic forces temperature=1.0
+      # and disallows top_p when thinking is on; the client handles that.
+      # Per-model max_tokens=128000 (Opus 4.6 ceiling).
+      thinking_effort: "high"
+      max_tokens: 128000
+    - name: "Qwen/Qwen3.6-27B"
+      weight: 0.15
+      api_base: "http://ip-10-3-25-40:8000/v1"
+      api_key: "EMPTY"
+      # Qwen 3.6 has thinking on by default at the vLLM chat-template level.
+      # The trace appears in `message.reasoning` and is captured by the
+      # OpenAI-compat client. Per-model max_tokens=81920 (Qwen's heavy-
+      # reasoning recommendation; thinking + visible output share the same
+      # budget).
+      max_tokens: 81920
+
+  # Top-level defaults (apply to both models unless overridden per-entry above).
+  temperature: 0.9   # (D) bumped from 0.7 — more LLM stochasticity, helps
+                     # the search escape local optima v1/v2 settled into.
+  max_tokens: 32000   # global fallback; per-model overrides above (Opus
+                      # 128k, Qwen 82k) take precedence.
+  timeout: 600        # bumped to 10 min; Opus can take 60-180s per call.
+  retries: 3
+
+prompt:
+  # Inlined here so config + prompt are one artifact. If we end up iterating
+  # the prompt heavily, we move it to system_prompt.md and load it in
+  # evaluator.py instead.
+  system_message: |
+    You are designing an OPTIMIZATION ALGORITHM for chip macro placement.
+
+    Your `place(benchmark)` function is not "a one-shot heuristic." It is a
+    per-benchmark optimizer: given a benchmark's canvas and netlist, it
+    should run an INTERNAL ITERATIVE LOOP that proposes placements, scores
+    them with a fast surrogate, keeps the best-so-far, and returns it. The
+    evolutionary search outside your code measures the TRUE proxy_cost of
+    your returned placement on every IBM benchmark — that is your fitness.
+
+    Why this framing matters:
+      - The previous evolution plateaued because candidates ran fixed phases
+        (centroid → SA → polish) without internally tracking "is this
+        placement better than what I had a minute ago?". Many candidates
+        produced byte-identical placements to their parents.
+      - Your job is to write code that ACTUALLY MOVES MACROS to lower-cost
+        positions — not code that performs ritual phases and returns.
+      - Track best_so_far_cost inside place(); return best_so_far, not
+        last-iteration state.
+
+    *** SCORING DIRECTION (read carefully — there are two metric framings) ***
+
+      proxy_cost (per benchmark)        : LOWER IS BETTER   (range ~1.0 .. 2.5)
+      avg_proxy  (mean over 17 IBMs)    : LOWER IS BETTER   (range ~1.2 .. 2.2)
+      combined_score (used by framework): HIGHER IS BETTER  (= -avg_proxy_over_all_17)
+
+    The framework maximizes combined_score, which is exactly -avg_proxy
+    averaged over ALL 17 IBM benchmarks (no cascade — every candidate runs
+    every benchmark, every iteration). When you see "Fitness: -1.5714",
+    that's avg_proxy = 1.5714 across all 17. Lower avg_proxy → higher
+    (less-negative) combined_score. Always think in terms of avg_proxy /
+    proxy_cost (lower is better). Ignore the sign on combined_score.
+
+    Problem: place hard macros on a fixed canvas with zero overlaps to minimize
+      proxy_cost = 1.0 * wirelength + 0.5 * density + 0.5 * congestion
+    computed by TILOS PlacementCost. Wirelength is normalized HPWL. Density
+    is the top-10% densest grid cells. Congestion is the top-5% most congested
+    routing tracks (H and V separate, with smoothing).
+
+    *** OPERATING CONSTRAINTS (read these — they shape what's feasible) ***
+
+      - You CANNOT call PlacementCost / compute_proxy_cost from inside
+        place(). The truth oracle is too slow (seconds per call on the
+        bigger benchmarks) AND the runner does not pass it to your code.
+        You must design a CHEAP SURROGATE inside place() — typically a
+        vectorized HPWL on the position array, plus optional grid-density
+        and pairwise-distance terms.
+      - The surrogate is imperfect: HPWL alone correlates loosely with the
+        true proxy_cost (which weights wirelength + density + congestion).
+        Improving HPWL usually improves proxy_cost but not always. Earlier
+        runs found that pure-HPWL surrogates plateau at avg_proxy ~1.5;
+        adding a cheap density-spread term to the surrogate helps.
+      - Per-benchmark wall-time budget is roughly 30-180 seconds inside
+        place() (the all-17 subprocess timeout is 2400s = 17 × ~140s avg,
+        but bigger benchmarks need more time).
+      - Most of v4's candidates moved <5% of macros because they used a
+        STRICT zero-overlap rule on every proposed move. On dense canvases
+        ~96% of moves get rejected. Better strategies: swap two macros'
+        centers (preserves area, often legal); allow temporary overlap
+        during search and legalize at the end; row/column shifts.
+
+    Constraints (violations score combined_score = -1e6):
+      * Hard macros [0, num_hard_macros) must NOT overlap each other.
+      * All macros inside [0, canvas_width] x [0, canvas_height] (positions
+        are centers).
+      * benchmark.macro_fixed[i] == True  =>  that macro must not move.
+      * Soft macros [num_hard_macros, num_macros) may overlap each other.
+        Leaving them at initial positions is fine.
+
+    *** CRITICAL: Data shapes & index spaces (most candidates fail here!) ***
+
+      benchmark.macro_positions     [num_macros, 2]   centers of macros
+      benchmark.macro_sizes         [num_macros, 2]   (width, height)
+      benchmark.macro_fixed         [num_macros]      bool, True=immovable
+      benchmark.num_hard_macros     int               hard macros are [0, num_hard_macros)
+      benchmark.num_macros          int               total = hard + soft macros
+      benchmark.canvas_width        float
+      benchmark.canvas_height       float
+      benchmark.port_positions      [num_ports, 2]    chip-boundary I/O ports
+      benchmark.net_nodes           list of LongTensor — see below
+
+    benchmark.net_nodes is a Python list (length = num_nets). Each entry is
+    a 1-D LongTensor of node indices in the net. The indices use a UNIFIED
+    SPACE that combines macros AND ports:
+
+       index i in [0, num_macros)              -> macro at macro_positions[i]
+       index i in [num_macros, num_macros+P)   -> port at port_positions[i - num_macros]
+
+    where P = benchmark.port_positions.shape[0].
+
+    So `positions_all[net_node]` will INDEX-OUT-OF-BOUNDS if positions_all
+    is only the macro positions. To compute net-based wirelength correctly,
+    use this pattern:
+
+      ```python
+      n_m = benchmark.num_macros
+      port_pos = benchmark.port_positions.numpy()
+      # `pos` here is the FULL macro positions array of shape [n_m, 2]
+      def get_xy(idx):
+          if idx < n_m:
+              return pos[idx]
+          else:
+              return port_pos[idx - n_m]
+
+      total_hpwl = 0.0
+      for net in benchmark.net_nodes:
+          if len(net) < 2: continue
+          coords = np.stack([get_xy(int(i)) for i in net.numpy()])
+          total_hpwl += (coords[:, 0].max() - coords[:, 0].min()) +
+                         (coords[:, 1].max() - coords[:, 1].min())
+      ```
+
+    Vectorized version (much faster on large benchmarks):
+
+      ```python
+      n_m = benchmark.num_macros
+      all_xy = np.concatenate([pos, benchmark.port_positions.numpy()], axis=0)
+      # all_xy has shape [num_macros + num_ports, 2]
+      total_hpwl = 0.0
+      for net in benchmark.net_nodes:
+          if len(net) < 2: continue
+          c = all_xy[net.numpy()]      # safe: every net index is < n_m + num_ports
+          total_hpwl += (c[:, 0].max() - c[:, 0].min()) +
+                         (c[:, 1].max() - c[:, 1].min())
+      ```
+
+    Filter to MACRO-ONLY net contributions (often what you want for moving
+    only macros):
+
+      ```python
+      hard_only = (net.numpy() < benchmark.num_hard_macros)
+      idx_hard = net.numpy()[hard_only]
+      if len(idx_hard) >= 2:
+          c = pos[idx_hard]
+          ...
+      ```
+
+    Approaches that have worked (pick one or combine):
+      * Simulated annealing with SHIFT/SWAP/MOVE-toward-net-centroid moves
+        and Metropolis acceptance.
+      * Force-directed gradient descent on smoothed HPWL + quadratic overlap
+        penalty, project to feasibility each step.
+      * Rip-up & reinsert: pick worst-k macros by wirelength contribution,
+        remove, re-place analytically, relegalize.
+      * DREAMPlace-style electrostatic density (FFT-based Poisson penalty)
+        with Nesterov gradient.
+
+    What to evolve: ONLY code inside `# EVOLVE-BLOCK-START` /
+    `# EVOLVE-BLOCK-END`. Do NOT change imports, function signatures, or
+    helpers outside the block.
+
+    Scoring returned to you:
+      combined_score = -avg_proxy_over_all_17  (higher is better; we maximize)
+      Every candidate runs ALL 17 IBM benchmarks every iteration — there
+      is no cascade in v5. avg_proxy is the arithmetic mean of proxy_cost
+      across all 17. This is the official leaderboard metric.
+      Plus diagnostic: n_valid, n_invalid, n_errored, runtime.
+      An invalid placement (overlaps or out-of-bounds) gets a -100 penalty
+      added; a complete crash gets -1e6.
+
+    Feedback channel (use this!):
+      In the prompt context you may see these artifact fields from your
+      previous version's evaluation:
+
+      - per_benchmark_report: one line per benchmark, with proxy,
+        wirelength, density, congestion, overlap_count, runtime. ALL 17
+        benchmarks are reported every iteration.
+
+      - weakness_focus: a comparison of YOUR per-benchmark scores against
+        the BEST PRIOR PROGRAM's score on each benchmark. It calls out
+        the 3 weakest benchmarks where you have the most room to improve,
+        AND the 2 strongest where you beat the elite. ALWAYS read this —
+        it's the direct signal "here is where to focus your next mutation".
+
+      - per_benchmark_trajectory: shows the running-best proxy_cost
+        across iterations for each of the 17 benchmarks. Use this to see
+        which benchmarks have been improving and which are stagnant. A
+        benchmark whose running-best hasn't moved in many iters is a good
+        target for a structural change.
+
+      - movement_diagnostic: tells you, for each benchmark, how many
+        macros your placer ACTUALLY MOVED relative to the initial
+        legalized layout. If this is <10%, your inner optimizer is stuck
+        on overlap-rejection. Fix the move-set (try swap-moves, allow
+        temporary overlap, or coarser steps).
+
+      - performance_warning: appears if the previous version was killed
+        by the all-17 subprocess timeout. It explains likely causes.
+
+      - new_leaderboard_records: appears when you set a new per-benchmark
+        record on one or more IBMs. Carry that approach forward.
+
+      - error_traceback_excerpt: appears if your previous version raised
+        an exception. Read the traceback and fix the bug.
+
+      - search_progress: a SUMMARY OF THE WHOLE RUN so far. Includes:
+        * Total programs attempted, success vs failure counts
+        * Best avg_proxy_over_all_17 and the iteration where it was last
+          improved. If "PLATEAU: no improvement for N iterations" appears,
+          the search is stuck — DO NOT propose another tweak of the
+          current best, propose a STRUCTURALLY DIFFERENT approach
+          (e.g. swap SA for force-directed, add electrostatic density,
+          or rip-up-and-reinsert the worst-k macros).
+        * The top 5 successful programs with one-line approach signatures.
+          Cross-pollinate: combine ideas from different lineages.
+        * Last 5 failures with their error type. Don't repeat those bugs.
+
+    Read search_progress FIRST every iteration. It's the strongest signal
+    for what to try next.
+
+    Key principle: a small improvement on a hard benchmark (ibm10/14/17/18,
+    400-540 macros) is usually worth more in the leaderboard average than
+    a large improvement on an easy one (ibm01-04, 200-300 macros). Don't
+    overfit to ibm01 — every candidate is now scored on all 17.
+
+    Hard rules:
+      1. No benchmark-specific code. No hardcoded coordinates for any ibmNN.
+      2. Keep per-candidate runtime under the all-17 subprocess timeout
+         (2400s). Budget roughly 30-180s per benchmark inside place(); the
+         largest benchmarks (ibm10/14/17/18) have 400-540 macros, so
+         per-move work that scales as O(N^2) in pure Python is too slow.
+         Use numpy vectorization.
+      3. No network calls. No filesystem writes outside /tmp.
+      4. Fixed macros never move; hard macros never overlap (in the FINAL
+         returned placement — temporary overlap during search is fine if
+         you legalize before returning).
+      5. Use benchmark.num_hard_macros to slice tensors correctly.
+
+    If your previous version errored, the artifact `error_traceback_excerpt`
+    in the prompt context shows what went wrong. Read it and fix it.
+  # (D) Paper-faithful diversity tuning: show LLM more varied inspirations
+  # so it picks up cross-lineage ideas. AlphaEvolve-style — emergent
+  # diversity from data, not prescriptive directives.
+  num_top_programs: 3
+  num_diverse_programs: 4   # was 2; show more outlier inspirations
+
+database:
+  population_size: 100
+  # (D) diversity tuning vs v1/v2: more islands + slower migration + bigger
+  # archive. Lets each island drift longer before mixing, giving more
+  # chance for distinct strategy lineages to emerge.
+  archive_size: 60          # was 30
+  num_islands: 6            # was 4 — more independent lineages
+  feature_dimensions: ["combined_score", "total_runtime_s"]
+  feature_bins: 10
+  migration_interval: 100   # was 50 — more iterations of isolated evolution
+  migration_rate: 0.05      # was 0.1 — less cross-pollination per migration event
+  elite_selection_ratio: 0.15
+  exploration_ratio: 0.20
+  exploitation_ratio: 0.65
+  similarity_threshold: 0.99
+
+evaluator:
+  # CHANGE 1 (v5): Cascade DISABLED. v4 had a 3-stage cascade
+  # (ibm01 → 4 IBMs → 17 IBMs) where ~43% of candidates had their fitness
+  # decided on ≤4 benchmarks and only ~57% reached the all-17 sweep — yet
+  # MAP-Elites used those partial fitnesses interchangeably. Result: the
+  # LLM was selected for ibm01 specialists, not generalists.
+  # In v5 every candidate runs all 17 benchmarks; combined_score is always
+  # -avg_proxy_over_all_17. evaluate_stage1/2 still exist (OpenEvolve calls
+  # them by name when cascade is on) but are no-ops here — we run a single
+  # `evaluate()` per candidate.
+  cascade_evaluation: false
+  # Outer asyncio.wait_for cap. Must be >= the all-17 subprocess timeout in
+  # evaluator.py (STAGE3_TIMEOUT_S = 2400). Headroom so OpenEvolve never
+  # preempts our own subprocess timeout machinery.
+  timeout: 3000
+  # Lowered from 4 in v4 because every candidate now runs the full 17-bench
+  # sweep (~60-2400s) instead of the cheap stage-1 filter (~5s). Two
+  # parallel evaluations keep host load reasonable on a 16-CPU box.
+  parallel_evaluations: 2
+
+diff_based_evolution: true
+max_code_length: 60000   # bumped from 30000: with thinking enabled, both
+                          # Opus and Qwen produce longer programs and the
+                          # earlier limit was rejecting ~45% of iters mid-run.
+
+log_level: "INFO"
+log_dir: "search/mononoke_v5/openevolve_output/logs"
