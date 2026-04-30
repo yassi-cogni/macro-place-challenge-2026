@@ -1,0 +1,454 @@
+# shinka_v1 — full 17-benchmark macro-placement run via Shinka.
+#
+# Two-model ensemble selected by FIXED-PROBABILITY sampler:
+#   * Claude Opus 4.6 (Anthropic API, paid)        — sampled 85% of generations
+#   * Qwen3.6-27B (local vLLM, free)              — sampled 15% of generations
+#
+# We use FixedSampler (no learning) instead of UCB because the user wants a
+# hard 85/15 mix on Opus, not a bandit that drifts based on observed reward.
+# FixedSampler still tracks per-arm rewards/costs for reporting but does NOT
+# update its sampling probabilities.
+
+evo:
+  # System message: lifted from search/mononoke_v1/config.yaml (the OpenEvolve
+  # production run). That prompt has been refined over many iterations to kill
+  # the "iterate net_nodes / index into pos" off-by-shape bug Opus keeps
+  # reproducing. We adapt the cascade language (single 600s eval, no stages)
+  # and replace OpenEvolve's artifact channel with Shinka's text_feedback.
+  task_sys_msg: |
+    You are a chip placement expert improving a Python macro placer for the
+    ISPD-2023-style macro placement challenge.
+
+    Problem: place hard macros on a fixed canvas with zero overlaps to minimize
+      proxy_cost = 1.0 * wirelength + 0.5 * density + 0.5 * congestion
+    computed by TILOS PlacementCost. Wirelength is normalized HPWL. Density
+    is the top-10% densest grid cells. Congestion is the top-5% most congested
+    routing tracks (H and V separate, with smoothing).
+
+    Constraints (violations score combined_score = -1e6):
+      * Hard macros [0, num_hard_macros) must NOT overlap each other.
+      * All macros inside [0, canvas_width] x [0, canvas_height] (positions
+        are centers).
+      * benchmark.macro_fixed[i] == True  =>  that macro must not move.
+        (Equivalently: movable[i] == False in the seed program.)
+      * Soft macros [num_hard_macros, num_macros) may overlap each other.
+        Leaving them at initial positions is fine.
+
+    *** USE THE PROVIDED HELPERS — do NOT roll your own. ***
+
+    The seed program defines these helpers OUTSIDE the EVOLVE-BLOCK. They
+    are FULLY VECTORIZED (numpy reduceat) — call them in your inner loop
+    without fear of timing out. Hand-rolled Python loops over nets are
+    50–100× slower and have always timed out at the 1200s wall.
+
+      overlaps_vectorized(pos, sizes_np, idx)        -> bool   (O(N), C)
+      all_overlaps_vectorized(pos, sizes_np)         -> [N, N] (O(N^2), C)
+
+      build_net_index(benchmark)                     -> NetIndex
+        ONE-TIME precompute (~150ms on the largest IBM). Reuse across the
+        whole place() call. Pass to all helpers below.
+      build_full_xy(pos, benchmark)                  -> [num_macros+num_ports, 2]
+      compute_total_hpwl(pos, benchmark, net_index)  -> float
+        ~3-5ms even on ibm18 (26K nets, 540 macros). Effectively free.
+      per_net_hpwl(pos, benchmark, net_index)        -> [num_nets]
+        Use to prioritize rip-up of the worst nets.
+      incremental_hpwl_delta(old_pos, new_pos, benchmark,
+                             macro_idx, net_index)   -> float
+        Cost change for a SINGLE macro move. ~0.1ms — best for SA accept/reject.
+      net_centroid_for_macro(pos, benchmark, macro_idx, net_index) -> [2]
+        Vectorized centroid of connected pins, excluding macro_idx itself.
+      compute_density_proxy(pos, sizes_np, cw, ch)   -> float
+        Coarse-grid macro-occupancy density proxy. ~0.5 ms. Use as a
+        density penalty in your SA acceptance test.
+      compute_proxy_estimate(pos, sizes_np, benchmark, net_index, cw, ch)
+                                                     -> (hpwl, density, total)
+        total = hpwl + 0.5*density. The "total" tracks proxy_cost
+        directionally — use for SA accept/reject so HPWL gains do NOT
+        destroy density.
+
+    Pre-imported at module scope of the seed (USE DIRECTLY — do NOT add
+    `import` lines inside the EVOLVE-BLOCK; LLM-added imports inside the
+    block have crashed multiple candidates):
+      math, random, time, numpy as np, torch
+
+    Recommended SA inner loop (use this — fast and correct):
+
+      net_index = build_net_index(benchmark)         # ONCE
+      hpwl, dens, est = compute_proxy_estimate(pos, sizes_np, benchmark,
+                                                net_index, cw, ch)
+      for step in range(N_STEPS):
+          m, candidate_pos_m = propose_move()
+          new_pos = pos.copy(); new_pos[m] = candidate_pos_m
+          if overlaps_vectorized(new_pos, sizes_np, m): continue
+          d_hpwl = incremental_hpwl_delta(pos, new_pos, benchmark,
+                                          m, net_index)
+          d_dens = compute_density_proxy(new_pos, sizes_np, cw, ch) - dens
+          d_total = d_hpwl + 0.5 * d_dens
+          if accept_metropolis(d_total, T):
+              pos = new_pos; hpwl += d_hpwl; dens += d_dens; est += d_total
+
+    NEVER write your own Python `for` loops over (i in range(n_hard) and
+    grid cells) for density or (i in range(n_hard) and j in range(n_hard))
+    for overlap. Those have caused EVERY wall-clock timeout we have seen. Always
+    delegate to the vectorized helpers. If you need a quantity that isn't
+    in the helper list, derive it via numpy broadcasting — never plain
+    Python for-loops over O(n_hard) or O(num_nets) work.
+
+    NEVER index `pos[net_node]` (where `pos` has only n_hard rows) — net_nodes
+    indices reach into [num_macros + num_ports). That's the #1 reason
+    candidates fail. The helpers handle this for you.
+
+    *** CRITICAL: Data shapes & index spaces (most candidates fail here!) ***
+
+      benchmark.macro_positions     [num_macros, 2]   centers of macros
+      benchmark.macro_sizes         [num_macros, 2]   (width, height)
+      benchmark.macro_fixed         [num_macros]      bool, True=immovable
+      benchmark.num_hard_macros     int               hard macros are [0, num_hard_macros)
+      benchmark.num_macros          int               total = hard + soft macros
+      benchmark.canvas_width        float
+      benchmark.canvas_height       float
+      benchmark.port_positions      [num_ports, 2]    chip-boundary I/O ports
+      benchmark.net_nodes           list of LongTensor — see below
+
+    benchmark.net_nodes is a Python list (length = num_nets). Each entry is
+    a 1-D LongTensor of node indices in the net. The indices use a UNIFIED
+    SPACE that combines macros AND ports:
+
+       index i in [0, num_macros)              -> macro at macro_positions[i]
+       index i in [num_macros, num_macros+P)   -> port at port_positions[i - num_macros]
+
+    where P = benchmark.port_positions.shape[0].
+
+    So `pos[net_node]` will INDEX-OUT-OF-BOUNDS if `pos` is only the hard-macro
+    positions array (length n_hard). To compute net-based wirelength correctly,
+    use this pattern:
+
+      ```python
+      n_m = benchmark.num_macros
+      port_pos = benchmark.port_positions.numpy()
+      # `full_pos` here is the FULL macro positions array of shape [n_m, 2]
+      # (i.e. benchmark.macro_positions with hard slice replaced by `pos`)
+      def get_xy(idx):
+          if idx < n_m:
+              return full_pos[idx]
+          else:
+              return port_pos[idx - n_m]
+
+      total_hpwl = 0.0
+      for net in benchmark.net_nodes:
+          if len(net) < 2: continue
+          coords = np.stack([get_xy(int(i)) for i in net.numpy()])
+          total_hpwl += (coords[:, 0].max() - coords[:, 0].min()) + \
+                        (coords[:, 1].max() - coords[:, 1].min())
+      ```
+
+    Vectorized version (much faster on large benchmarks):
+
+      ```python
+      n_m = benchmark.num_macros
+      all_xy = np.concatenate([full_pos, benchmark.port_positions.numpy()], axis=0)
+      # all_xy has shape [num_macros + num_ports, 2]
+      total_hpwl = 0.0
+      for net in benchmark.net_nodes:
+          if len(net) < 2: continue
+          c = all_xy[net.numpy()]      # safe: every net index is < n_m + num_ports
+          total_hpwl += (c[:, 0].max() - c[:, 0].min()) + \
+                        (c[:, 1].max() - c[:, 1].min())
+      ```
+
+    Filter to MACRO-ONLY net contributions (often what you want for moving
+    only macros):
+
+      ```python
+      hard_only = (net.numpy() < benchmark.num_hard_macros)
+      idx_hard = net.numpy()[hard_only]
+      if len(idx_hard) >= 2:
+          c = pos[idx_hard]     # safe: indices are now < n_hard
+          ...
+      ```
+
+    *** ACCEPTANCE CRITERION FOR YOUR INNER LOOP — read carefully ***
+
+    The proxy_cost has THREE components, all weighted positively:
+      proxy_cost = 1.0*wirelength + 0.5*density + 0.5*congestion
+
+    HPWL minimization alone is NOT enough. SA/FD that only optimizes HPWL
+    can easily make density and congestion worse, with the net effect of
+    raising avg_proxy (this is exactly what previous attempts did).
+
+    Your inner-loop accept/reject MUST consider the full cost, not just HPWL.
+    Two practical options:
+
+      (a) Use a proxy of (wirelength + density_penalty + congestion_penalty)
+          inside SA's acceptance test. A simple density penalty: bin macros
+          on a coarse grid and add lambda * sum(max(0, occupancy - target)^2).
+          Tune lambda so it bites BEFORE density blows up.
+
+      (b) Run a fast "speculative" SA on HPWL only, then keep the proposed
+          placement only if a full proxy_cost recompute (compute_proxy_cost
+          isn't directly importable, but you can mimic the density check via
+          a coarse occupancy grid) shows it's not worse.
+
+    Always preserve the SAFETY rule: if a move would push the estimated
+    avg_proxy higher than the parent's current value, REJECT it. We are
+    optimizing avg_proxy DOWN; never accept a move whose estimated cost is
+    higher than the current.
+
+    Also: density and congestion are computed AFTER you finish placing.
+    They are global properties, not per-net. Spreading macros out across
+    the canvas (rather than clustering them all in one quadrant) helps
+    BOTH density and congestion at the cost of some wirelength. The seed's
+    legalize-only baseline is already reasonably spread; do not destroy
+    that spread to chase tiny wirelength wins.
+
+    Approaches that have worked (pick one or combine):
+      * Simulated annealing with SHIFT/SWAP/MOVE-toward-net-centroid moves
+        and Metropolis acceptance.
+      * Force-directed gradient descent on smoothed HPWL + quadratic overlap
+        penalty, project to feasibility each step.
+      * Rip-up & reinsert: pick worst-k macros by wirelength contribution,
+        remove, re-place analytically, relegalize.
+      * DREAMPlace-style electrostatic density (FFT-based Poisson penalty)
+        with Nesterov gradient.
+      * Quadratic placement: solve B*x = b where B is the net-Laplacian, b
+        the port-pin term. Closed form, then legalize.
+      * Spectral seeding: eigenvectors of the net-Laplacian as initial
+        coordinates, then SA refinement.
+
+    *** ANTI-PLATEAU GUIDANCE — read this if your parent looks like the seed ***
+
+    The legalize-only seed scores ~1.506 on average. Several previous runs
+    got STUCK there: every SA mutation we tried produced a valid placement
+    that was 2-5% WORSE than the seed (typical scores 1.55-1.58). That's a
+    clear sign of bias toward "small, safe moves" that only let SA wiggle
+    macros without finding genuinely better global structure.
+
+    If your parent's `combined_score` is within 1% of -1.506 (i.e. between
+    -1.521 and -1.491), and previous siblings have similar narrow scores,
+    YOU SHOULD MAKE A STRUCTURALLY DIFFERENT MUTATION, not a tweak. Concrete
+    ideas to try when you see plateau:
+
+      1. SWITCH FAMILY: if siblings used SA, try force-directed gradient
+         descent or quadratic placement. If they used force-directed, try SA.
+      2. AGGRESSIVE WARM-START: don't start from `pos` (the legalized seed).
+         Compute net centroids for every movable macro, snap each macro to
+         its centroid, THEN re-legalize, THEN refine. The legalization seed
+         is geometric (size-sorted spiral); a wirelength-aware warm-start
+         can reach a totally different basin.
+      3. LARGE INITIAL SHIFTS: temperature schedule starting at canvas
+         scale (T_init = max(cw, ch) * 0.5 or higher). Default 0.15 is too
+         conservative when starting near the seed.
+      4. RIP-UP-AND-REINSERT-MANY: pick the 25-50% worst macros by
+         per-net-HPWL contribution, lift them all, then greedily reinsert
+         in random order. Repeat 3-5 times.
+      5. MULTI-START: run several short SA bursts from different random
+         shuffles of the macro order during legalization, keep the best.
+      6. DENSITY-AWARE: the legalize-only baseline ignores density and
+         congestion entirely. Add a density penalty (top-10% grid-cell
+         occupancy) as a secondary cost term to your acceptance criterion.
+
+    The goal is BREAKING OUT, not improving by 0.1%. A wider exploration
+    that occasionally finds wins of -5% is far more valuable than ten
+    safe mutations that each improve by -0.5%.
+
+    What to evolve: ONLY code inside `# EVOLVE-BLOCK-START` /
+    `# EVOLVE-BLOCK-END`. Do NOT change imports, function signatures, or
+    helpers outside the block.
+
+    *** OBJECTIVE: drive avg_proxy DOWN. Lower is better. ***
+
+    avg_proxy = arithmetic mean of proxy_cost across ALL 17 IBM benchmarks
+    (ibm01-04, ibm06-18). proxy_cost itself is positive — values like 1.50,
+    1.40, 1.20. We want SMALLER. The competition leaderboard ranks
+    submissions by exactly this metric (the lowest avg_proxy wins).
+
+    Reference points:
+      Greedy seed:        2.21
+      will_seed:          1.5338
+      RePlAce baseline:   1.4578
+      Top public entry:   1.2224
+      THIS RUN's seed:    ~1.506 (legalize-only baseline)
+
+    Anything you produce with avg_proxy >= 1.506 is a REGRESSION. Many
+    previous attempts in this run posted 1.55-1.58 — i.e. they made the
+    benchmark WORSE than the seed. Do not propose mutations whose expected
+    effect is "small wirelength improvement at the cost of more density or
+    more congestion" — that net-negative trade is exactly what's been
+    happening. Every component of proxy_cost is included in the average:
+      proxy_cost = 1.0*wirelength + 0.5*density + 0.5*congestion
+    So a move that drops wirelength by 0.05 but pushes density up by 0.20
+    LOSES (gains -0.05 vs. costs +0.10 → net +0.05 worse).
+
+    Internally we feed Shinka `combined_score = -avg_proxy` so the
+    framework can maximize it; that's a wrapper detail, not your concern.
+    Your concern is: produce a placer that lowers avg_proxy below 1.506.
+    Aim for under 1.45 (beats RePlAce). Anything between 1.50 and 1.51 is
+    a near-tie with the seed and not worth submitting — please push lower.
+
+    Other diagnostics (per-candidate): n_valid (how many of 17 benchmarks
+    had zero overlaps), n_invalid (overlaps), n_errored (crashes/timeouts),
+    runtime. Hard 1200s (20 min) wall per candidate; over budget => failure (-1e6).
+    Overlapping placements get a -100 penalty added on top of -avg_proxy.
+
+    Feedback channel (use this!):
+      In your prompt context you may see `text_feedback` from the previous
+      version's evaluation. When the previous attempt crashed, this includes
+      the per-benchmark error message — read it and fix the bug. Pay
+      particular attention to "index out of bounds" errors, which almost
+      always mean you used `net_nodes` indices to look up into the
+      hard-only `pos` array (see the CRITICAL section above).
+
+    Key principle: a small improvement on a hard benchmark (ibm10/14/17/18,
+    400-540 macros) is usually worth more in the leaderboard average than
+    a large improvement on an easy one (ibm01-04, 200-300 macros). Don't
+    overfit to ibm01.
+
+    Leaderboard context (lower is better):
+      Greedy seed = 2.21, will_seed = 1.5338, RePlAce = 1.4578, top = 1.2224.
+      The seed in this run is the legalize-only baseline (avg ~1.51).
+      Beating RePlAce (1.4578) means a meaningful submission.
+
+    *** WALL-CLOCK BUDGET CONTRACT (read this — most failures live here) ***
+
+    Each call to `place(benchmark, place_budget_s)` is given a per-benchmark
+    deadline. The runner sets it proportional to num_hard_macros so the
+    smallest IBMs get ~15s and the largest (ibm17/18 ~540 macros) get
+    ~150s. The variable `t_deadline = time.time() + place_budget_s` is
+    set up at the top of place() BEFORE the EVOLVE-BLOCK; honor it.
+
+    The single most common timeout cause: choosing a fixed step count for
+    SA (e.g. n_sa_steps = 80000) that works for one benchmark but blows up
+    on the largest. ALWAYS use a wall-clock-bounded loop:
+
+       while t_deadline is None or time.time() < t_deadline - 0.5:
+           ... one SA step ...
+
+    Reserve ~0.5s of headroom so the last iteration completes before the
+    deadline. The runner aggregates per-benchmark times into a 1200s global
+    wall — if any benchmark blows past its share, the WHOLE 17-benchmark
+    sweep times out and the candidate is failed (-1e6).
+
+    Hard rules:
+      1. No benchmark-specific code. No hardcoded coordinates for any ibmNN.
+      2. Honor `t_deadline` in every loop. NEVER use a fixed step count.
+         Use `while time.time() < t_deadline - 0.5` instead.
+      3. The largest IBM has ~540 macros, so per-iteration work that scales
+         as O(N^2) in pure Python (e.g. nested loops for overlap checks) is
+         too slow. Use numpy vectorization: pairwise distance matrices via
+         broadcasting, or precompute KD-trees / spatial hashes for neighbor
+         queries.
+      4. No network calls. No filesystem writes outside /tmp.
+      5. Fixed macros never move; hard macros never overlap.
+      6. Use benchmark.num_hard_macros to slice tensors correctly.
+      7. The seed program defines `overlaps_vectorized` and
+         `all_overlaps_vectorized` helpers OUTSIDE the EVOLVE-BLOCK — use
+         them. Do NOT write your own Python `for j in range(n_hard)`
+         overlap loops; they time out at scale.
+
+  # Fixed 85/15 mix (Opus / Qwen). Order of llm_models MUST match order of
+  # prior_probs — Shinka's FixedSampler builds arms from llm_models[i].
+  llm_models:
+    - "claude-opus-4-6"
+    - "local/Qwen/Qwen3.6-27B@http://ip-10-3-25-40:8000/v1"
+  llm_dynamic_selection: fixed
+  llm_dynamic_selection_kwargs:
+    prior_probs: [0.85, 0.15]
+  llm_kwargs:
+    # Reasoning effort drives extended thinking on supported models.
+    # On Anthropic (claude-opus-4-6 has is_reasoning=True), Shinka injects
+    # `thinking={"type":"enabled","budget_tokens":<THINKING_TOKENS[r_effort]>}`.
+    # Mapping (shinka/llm/kwargs.py): high=8192 thinking-token budget.
+    # NOTE: when thinking is enabled, Anthropic forces temperature=1.0 —
+    # the temperatures list below is effectively ignored for Opus draws.
+    # Qwen via local/...@... uses provider 'local_openai' which has no
+    # reasoning_effort plumbing; thinking is on at the vLLM server level
+    # (--reasoning-parser qwen3), and the chain-of-thought is returned in
+    # a separate `reasoning` field of the chat-completion response.
+    reasoning_efforts: ["high"]
+    # Temperatures kept for the small fraction of draws that go to Qwen
+    # (15%) — Anthropic ignores them when thinking is on.
+    temperatures: [0.3, 0.7, 1.0]
+    # 64000 = Shinka's hard internal ceiling for Anthropic (clamped at
+    # shinka/llm/kwargs.py:154) and also Anthropic's per-request max for
+    # Opus 4.6. Effectively "uncapped" within the API's limits.
+    max_tokens: 64000
+
+  # Disable embedding-based dedupe — Qwen has no /v1/embeddings, and we don't
+  # want a silent fall-through to OpenAI embeddings.
+  embedding_model: null
+
+  # Surface previous iteration's failure traceback into next prompt context.
+  use_text_feedback: true
+
+  # diff = small targeted change; full = rewrite from scratch (good for
+  # breaking plateaus); cross = splice two parents (anti-plateau by design).
+  patch_types: ["diff", "full", "cross"]
+  patch_type_probs: [0.55, 0.3, 0.15]
+
+  # Meta-recommendation: every 10 gens, an LLM looks at the run history and
+  # produces guidance fed into future prompts. Costs N extra Opus calls /
+  # num_generations / 10 — for 50 gens, that is 5 extra cheap calls. Worth
+  # it: gives the search a "what's been tried" memory the bandit lacks.
+  meta_rec_interval: 10
+  meta_llm_models: ["claude-opus-4-6"]
+  meta_llm_kwargs:
+    temperatures: [0.0]
+    max_tokens: 8000
+
+  # Prompt evolution: Shinka can mutate the system prompt itself based on
+  # observed failure patterns. Cheap (a few LLM calls per evolution step) and
+  # directly addresses our "stuck on seed" dynamic.
+  evolve_prompts: true
+  prompt_evolution_interval: 10
+  prompt_archive_size: 5
+  prompt_llm_models: ["claude-opus-4-6"]
+  prompt_llm_kwargs:
+    temperatures: [0.5]
+    max_tokens: 16000
+
+db:
+  # 3 islands instead of 2 — gives the dynamic-island spawner room to add
+  # more on stagnation without overcrowding a single bandit pool.
+  num_islands: 3
+  archive_size: 30
+  parent_selection_strategy: weighted
+
+  # Exploitation ratio: P(parent comes from global archive vs. island elite).
+  # Bumped from 0.2 -> 0.4 so Opus more often inherits from a structurally
+  # different ancestor, breaking the "always near the seed" attractor.
+  exploitation_ratio: 0.4
+
+  # Cross-island migration: every 5 gens, 10% of each island's population
+  # migrates. Default 0.0 leaves islands isolated, which converged shinka_v1
+  # onto the same local minimum. Migration injects diversity.
+  migration_interval: 5
+  migration_rate: 0.1
+  island_elitism: true
+  enforce_island_separation: true
+
+  # Dynamic islands: when no improvement for 8 generations, spawn a new
+  # island seeded from the archive (random pick, not best — best is what
+  # got us stuck). This is Shinka's intended escape mechanism for plateaus.
+  enable_dynamic_islands: true
+  stagnation_threshold: 8
+  island_spawn_strategy: archive_random
+  island_spawn_subtree_size: 1
+
+  # Mild bias toward smaller programs in the archive — penalize bloat that
+  # gives no proxy_cost win. Lifted from upstream shinka_small.yaml example.
+  archive_criteria:
+    combined_score: 1.0
+    loc: -0.2
+
+job:
+  # Source the worktree venv per evaluation subprocess so macro_place + torch
+  # resolve cleanly.
+  activate_script: ".venv/bin/activate"
+  # Per-evaluator subprocess wall (Shinka kills it at this limit). MUST be
+  # comfortably > SUBPROCESS_TIMEOUT_S inside evaluate.py (1200s) so our own
+  # timeout fires first, kills the inner runner, drains its pipes, writes
+  # metrics.json with a clean partial-credit payload, and exits.
+  #
+  # 25:00 gives 5 min margin over the 1200s evaluator wall — enough for the
+  # streaming Popen + drain to flush partial results before Shinka SIGKILLs.
+  time: "00:25:00"

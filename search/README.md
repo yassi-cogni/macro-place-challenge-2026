@@ -46,3 +46,15 @@ After every run:
 - `smoke_test_1`, `smoke_test_2` — initial plumbing checks.
 - `mononoke_v1`, `mononoke_v2`, … — production runs on `princess_mononoke`.
 - `shinka_v1`, … — runs on `shinka_princess_mononoke` once we wire up Shinka.
+
+## Seed lineage (track when changing the basin, not just tweaking knobs)
+
+| run | seed algorithm | standalone score |
+|---|---|---|
+| `shinka_v1`–`v3` | legalize-only (LLM evolves SA refinement) | ~1.225 ibm01 / ~1.50 avg |
+| `shinka_v4` | **DREAMPlace-style analytical (smoothed-WA HPWL + density + Nesterov + Tetris)** | TBD |
+
+The DREAMPlace seed is shared with `mononoke_v5` in the parent worktree —
+implementation lives in `macro_place/dreamplace_seed.py` (copied to both
+trees). When you change the SEED, bump to a new major version. When you
+only change search knobs, note the change in the existing run README.

@@ -636,32 +636,53 @@ class MyPlacer:
         # Pre-imported at module scope (use directly, do NOT add `import` lines):
         #   import math, random, time, numpy as np, torch
         #
-        # *** REQUIRED PATTERN: time-bounded SA inner loop ***
-        # Always check t_deadline. Do NOT use a fixed step count — Opus has
-        # repeatedly chosen step counts (e.g. 80,000) that make sense for one
-        # benchmark but blow the global budget across all 17. Use the
-        # `while time.time() < t_deadline` pattern instead so the algorithm
-        # bows out cleanly when its share of wall-time runs out.
+        # *** REQUIRED PATTERN: time-bounded SA loop with EARLY EXIT ***
+        # Observed in 12 prior generations: every candidate that wrote
+        # `while time.time() < t_deadline: do_one_step` consumed its
+        # ENTIRE budget on every benchmark, even after SA had converged.
+        # The 4 hardest benchmarks (ibm15-18) then ran out of global wall
+        # and the candidate was failed (correct=false). Do NOT do this.
+        #
+        # ALWAYS combine the wall-clock guard with a no-improvement
+        # early-exit. The wall is the safety net; early-exit is the goal.
         #
         #     net_index = build_net_index(benchmark)         # once
-        #     hpwl = compute_total_hpwl(pos, benchmark, net_index)
-        #     dens = compute_density_proxy(pos, sizes_np, cw, ch)
-        #     # Cooling schedule referenced to wall-clock, not step count.
-        #     T_init, T_min, T = compute_temperature_init(...), ..., T_init
-        #     while t_deadline is None or time.time() < t_deadline - 0.5:
-        #         m, candidate_pos_m = propose_move()
-        #         new_pos = pos.copy(); new_pos[m] = candidate_pos_m
+        #     hpwl, dens, est = compute_proxy_estimate(...)
+        #     best_est = est
+        #     best_pos = pos.copy()
+        #     T_init = max(2.0 * median_abs_dtotal_sample, 1.0)  # calibrated
+        #     T_min = T_init * 0.001
+        #     T = T_init
+        #     no_improve = 0
+        #     stagnation_limit = max(500, n_movable * 5)
+        #     min_steps = max(2000, n_movable * 10)
+        #     step = 0
+        #     while time.time() < t_deadline - 0.5:
+        #         step += 1
+        #         m, candidate = propose_move()
+        #         new_pos = pos.copy(); new_pos[m] = candidate
         #         if overlaps_vectorized(new_pos, sizes_np, m): continue
         #         d_hpwl = incremental_hpwl_delta(pos, new_pos, benchmark,
         #                                        m, net_index)
         #         d_dens = compute_density_proxy(new_pos, sizes_np, cw, ch) - dens
         #         d_total = d_hpwl + 0.5 * d_dens
-        #         if accept_metropolis(d_total, T):
-        #             pos = new_pos; hpwl += d_hpwl; dens += d_dens
+        #         if d_total < 0 or random.random() < math.exp(-d_total/max(T,1e-12)):
+        #             pos = new_pos; hpwl += d_hpwl; dens += d_dens; est += d_total
+        #             if est < best_est - 1e-6:
+        #                 best_est = est; best_pos = pos.copy(); no_improve = 0
+        #             else:
+        #                 no_improve += 1
+        #         else:
+        #             no_improve += 1
         #         T = max(T_min, T * cool_rate)
+        #         if step >= min_steps and no_improve >= stagnation_limit:
+        #             break  # ESSENTIAL — leaves slack for next benchmark
+        #     pos = best_pos   # MUST return best, never the final SA state
         #
-        # Reserve ~0.5s of headroom (the `- 0.5` above) so the loop's last
-        # iteration completes before the deadline.
+        # Reserve ~0.5s of wall-clock headroom (the `- 0.5` above) so the
+        # last iteration completes before the deadline. The early-exit
+        # is what turns an 80% budget into 30% budget on easy benchmarks
+        # and lets the hard ones (ibm17/18) actually fit in the global wall.
         #
         # The helpers handle the macro+port unified index space correctly.
         # If you need to compute HPWL or net centroids, CALL THEM — do not
@@ -672,31 +693,44 @@ class MyPlacer:
         # Avoid Python `for j in range(n_hard)` overlap loops and Python net
         # iteration — the helpers above are 50–100× faster than naive loops.
         #
-        # Approaches that work well (pick one or combine):
-        #   * Simulated annealing over (SHIFT, SWAP, MOVE-toward-net-centroid)
-        #     with overlap rejection (overlaps_vectorized) and Metropolis
-        #     acceptance.
-        #   * Force-directed: gradient steps minimizing Σ HPWL with quadratic
-        #     overlap penalty, project to feasibility each step.
-        #   * Rip-up & reinsert: pick worst-k macros by wirelength contribution,
-        #     remove, re-place analytically, relegalize.
-        #   * Net-centroid descent: move each macro toward its connected nets'
-        #     mean position, with overlap rejection.
+        # Approaches in order of observed effectiveness on this run:
+        #   1. Greedy net-centroid descent: for each movable macro (ordered
+        #      by wirelength contribution, worst-first), compute the net
+        #      centroid of its connected pins, try alpha in [1.0, 0.5, 0.25,
+        #      0.1] toward the centroid, accept the first move that
+        #      a) doesn't overlap and b) lowers d_hpwl + 0.5*d_density.
+        #      Stop when a full pass produces no improvement. CHEAP and
+        #      monotonic — guarantees you don't make things worse than seed.
+        #   2. Greedy descent #1, then SA refinement with the early-exit
+        #      pattern above. SA is risky on its own (12 prior candidates
+        #      starting cold from the legalized seed all DEGRADED the
+        #      placement) — only run it AFTER the greedy pass has
+        #      converged so SA starts from a better basin.
+        #   3. Rip-up & reinsert: pick worst-k macros by per-net HPWL
+        #      contribution (use per_net_hpwl + numpy gather), remove,
+        #      re-place at their net centroid one at a time with overlap
+        #      rejection. Repeat 3-5 passes until no improvement.
+        #   4. Force-directed: gradient on Σ HPWL with quadratic overlap
+        #      penalty, project to feasibility each step.
+        #
+        # AVOID: starting SA cold from the legalized seed with a high
+        # T_init (e.g. canvas-scale). 12 prior candidates tried this and
+        # ALL produced placements WORSE than the seed. The legalized seed
+        # is a hard-to-beat local optimum on density; SA's noise dominates
+        # before it finds a better basin within the budget.
         #
         # Performance budget: total 1200s across ALL 17 benchmarks. The
         # runner gives each `place()` call its share via `t_deadline`.
         # Largest IBM has ~540 macros. ALWAYS gate your inner loop on
-        # `time.time()` vs `t_deadline`, never on a hardcoded step count.
+        # `time.time()` vs `t_deadline` AND a no-improvement counter (see
+        # required pattern above).
         #
         # WARM-START COST WARNING:
         # `_legalize` is O(N * spiral_rings * N) — calling it 5+ times in a
-        # warm-start phase (once per centroid alpha) can eat the entire
-        # per-benchmark budget on ibm17/18 BEFORE the SA loop even starts.
-        # If you re-legalize after every centroid pass, BOUND the number
-        # of passes by `t_deadline` and pass `deadline=t_deadline - 0.5`
-        # to `_legalize` so it bails early. One legalize call at the end
-        # is usually enough; intermediate centroid moves can use overlap-
-        # rejection (overlaps_vectorized) instead.
+        # warm-start phase (once per centroid alpha) ate 30-90s of pure
+        # setup before SA even started in 12 prior candidates. RULE: call
+        # `_legalize` AT MOST ONCE. For intermediate centroid moves, use
+        # overlap-rejection (`overlaps_vectorized`) instead of relegalizing.
         pass
         # EVOLVE-BLOCK-END
 

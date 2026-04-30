@@ -316,34 +316,116 @@ evo:
     ~150s. The variable `t_deadline = time.time() + place_budget_s` is
     set up at the top of place() BEFORE the EVOLVE-BLOCK; honor it.
 
-    The single most common timeout cause: choosing a fixed step count for
-    SA (e.g. n_sa_steps = 80000) that works for one benchmark but blows up
-    on the largest. ALWAYS use a wall-clock-bounded loop:
+    *** STOP BURNING THE WHOLE BUDGET ON EVERY BENCHMARK ***
 
-       while t_deadline is None or time.time() < t_deadline - 0.5:
-           ... one SA step ...
+    OBSERVED FAILURE MODE in 12 prior generations: every candidate writes
+    `while time.time() < t_deadline - 0.5: do_one_sa_step()` and then
+    consumes its entire 30-150s budget on every benchmark, even when SA
+    converged 80% of the way through. Result: the global 1200s budget runs
+    out before the 17 benchmarks finish, only 13-15/17 complete, the
+    candidate is marked correct=false and CANNOT enter the parent pool.
+    NONE of the 12 prior candidates produced a 17/17 valid placement.
 
-    Reserve ~0.5s of headroom so the last iteration completes before the
-    deadline. The runner aggregates per-benchmark times into a 1200s global
-    wall — if any benchmark blows past its share, the WHOLE 17-benchmark
-    sweep times out and the candidate is failed (-1e6).
+    YOUR JOB: produce a placer that finishes ALL 17 IBMs WELL UNDER the
+    1200s global wall AND beats the legalize-only seed (~1.506 avg_proxy).
+    To do that you MUST exit each per-benchmark call as soon as further
+    work has stopped paying off. Do NOT use the `while time.time() <
+    t_deadline` pattern as your sole stopping criterion. That is the
+    anti-pattern that has killed every prior candidate.
+
+    REQUIRED early-exit protocol (use both, not one):
+
+      best_est = current_est
+      no_improve_steps = 0
+      stagnation_limit = max(500, n_movable * 5)
+      min_steps = max(2000, n_movable * 10)
+      step = 0
+      while time.time() < t_deadline - 0.5:
+          step += 1
+          # ... one SA / FD / ripup step ...
+          if est < best_est - 1e-6:
+              best_est = est
+              best_pos = pos.copy()
+              no_improve_steps = 0
+          else:
+              no_improve_steps += 1
+          # EARLY EXIT: stop if SA has converged. This is what previous
+          # candidates were missing — you saved 50%+ of every budget when
+          # the move acceptance rate has cratered.
+          if step >= min_steps and no_improve_steps >= stagnation_limit:
+              break
+
+    The wall-clock check is the SAFETY NET, not the goal. The early-exit
+    is the GOAL. A candidate that finishes ibm10 in 30s instead of 130s
+    leaves 100s of slack for ibm17/18 — that's how you get to 17/17.
+
+    *** STOP MAKING THE PLACEMENT WORSE ***
+
+    OBSERVED FAILURE MODE: every prior candidate accepted enough uphill
+    moves that final avg_proxy was 1.55-1.60, vs. the legalize-only
+    baseline at 1.506. The SA was actively damaging the placement.
+    Symptoms: temperature too high relative to typical d_total, too
+    aggressive Metropolis acceptance, no best-so-far tracking.
+
+    REQUIRED safety rule: ALWAYS track best-so-far and RETURN the best,
+    not the final state.
+
+      best_pos = pos.copy()
+      best_est = current_est_at_start
+      # ... SA loop ...
+      pos = best_pos   # <-- this MUST be the last line before EVOLVE-BLOCK-END
+
+    REQUIRED initialization: temperature should be calibrated from the
+    actual move-cost distribution, not a constant. Sample 50-100 random
+    proposed moves, take the median |d_total|, set T_init = 2*median
+    so ~37% of uphill moves are accepted at the start. NEVER set T_init
+    to a fraction of canvas size — that has nothing to do with
+    proxy_cost units.
+
+    REQUIRED acceptance: Metropolis with d_total = d_hpwl + 0.5*d_density.
+    Plain HPWL acceptance has been observed to wreck density on every
+    prior candidate.
+
+    *** STOP RE-LEGALIZING IN A LOOP ***
+
+    OBSERVED FAILURE MODE: warm-start phase calls `_legalize` once per
+    centroid alpha (4-6 times). _legalize is O(N * spiral_rings * N).
+    On ibm17/18 a single _legalize call takes 5-15s. Six calls = 30-90s
+    of pure setup before SA even starts.
+
+    REQUIRED rule: call `_legalize` AT MOST ONCE in your warm-start.
+    For intermediate centroid moves use `overlaps_vectorized(new_pos,
+    sizes_np, idx)` rejection — it is O(N) C code, ~50us per call.
 
     Hard rules:
       1. No benchmark-specific code. No hardcoded coordinates for any ibmNN.
       2. Honor `t_deadline` in every loop. NEVER use a fixed step count.
-         Use `while time.time() < t_deadline - 0.5` instead.
-      3. The largest IBM has ~540 macros, so per-iteration work that scales
+         Use `while time.time() < t_deadline - 0.5` AND the no-improve
+         early-exit shown above. Both, not one.
+      3. ALWAYS save best-so-far and return it. Never return the final
+         SA state without checking it against best.
+      4. Call `_legalize` AT MOST ONCE per benchmark.
+      5. The largest IBM has ~540 macros, so per-iteration work that scales
          as O(N^2) in pure Python (e.g. nested loops for overlap checks) is
          too slow. Use numpy vectorization: pairwise distance matrices via
          broadcasting, or precompute KD-trees / spatial hashes for neighbor
          queries.
-      4. No network calls. No filesystem writes outside /tmp.
-      5. Fixed macros never move; hard macros never overlap.
-      6. Use benchmark.num_hard_macros to slice tensors correctly.
-      7. The seed program defines `overlaps_vectorized` and
+      6. No network calls. No filesystem writes outside /tmp.
+      7. Fixed macros never move; hard macros never overlap.
+      8. Use benchmark.num_hard_macros to slice tensors correctly.
+      9. The seed program defines `overlaps_vectorized` and
          `all_overlaps_vectorized` helpers OUTSIDE the EVOLVE-BLOCK — use
          them. Do NOT write your own Python `for j in range(n_hard)`
          overlap loops; they time out at scale.
+
+    *** SUCCESS CRITERION ***
+
+    Your candidate is "correct" only if it produces overlap-free
+    placements on ALL 17 IBMs within the 1200s global wall AND the
+    avg_proxy across those 17 is < 1.506 (the seed). Anything else
+    means you didn't beat the legalize-only baseline. Aim for under
+    1.45 (beats RePlAce). The 12 prior candidates all failed at this
+    bar. Do not be the 13th.
 
   # Fixed 85/15 mix (Opus / Qwen). Order of llm_models MUST match order of
   # prior_probs — Shinka's FixedSampler builds arms from llm_models[i].
